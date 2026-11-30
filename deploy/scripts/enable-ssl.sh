@@ -3,7 +3,7 @@ set -euo pipefail
 
 if [ "$#" -lt 2 ]; then
   echo "Usage: $0 <domain> <email>"
-  echo "Example: $0 pos.lavidacasa.in yashveerog@lavidacasa.in"
+  echo "Example: $0 lavidacasa.guardianslegalsolutions.com yashveerog@lavidacasa.in"
   exit 1
 fi
 
@@ -27,6 +27,10 @@ docker run --rm \
 
 # Activate SSL Nginx configuration
 sed "s/__DOMAIN__/${DOMAIN}/g" deploy/nginx/ssl.conf.template > deploy/nginx/conf.d/default.conf
-docker compose -f docker-compose.prod.yml exec nginx nginx -s reload
+docker compose -f docker-compose.prod.yml exec -T nginx nginx -s reload
 
-echo "HTTPS enabled successfully for https://${DOMAIN}"
+# Schedule daily SSL certificate renewal check (only renews when within 30 days of expiry)
+CRON_RENEW="0 4 * * * docker run --rm -v ${ROOT_DIR}/deploy/certbot/www:/var/www/certbot -v ${ROOT_DIR}/deploy/certbot/conf:/etc/letsencrypt certbot/certbot renew --quiet && docker compose -f ${ROOT_DIR}/docker-compose.prod.yml exec -T nginx nginx -s reload"
+(crontab -l 2>/dev/null | grep -v "certbot/certbot renew"; echo "$CRON_RENEW") | crontab -
+
+echo "HTTPS enabled and auto-renewal scheduled for https://${DOMAIN}"

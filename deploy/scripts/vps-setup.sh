@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "=== La Vida Casa VPS Setup ==="
+echo "=== La Vida Casa VPS Setup (lavidacasa.guardianslegalsolutions.com) ==="
 
 # 1. Install Docker & Docker Compose plugin if not installed
 if ! command -v docker >/dev/null 2>&1; then
@@ -17,14 +17,17 @@ fi
 mkdir -p deploy/certbot/www deploy/certbot/conf backups
 
 # 3. Generate production .env if missing
+OWNER_EMAIL="yashveerog@lavidacasa.in"
+DOMAIN_OR_IP="lavidacasa.guardianslegalsolutions.com"
+
 if [ ! -f .env ]; then
   echo "Creating production .env with generated cryptographic secrets..."
   PG_PASS="$(openssl rand -hex 20)"
   JWT_SEC="$(openssl rand -hex 32)"
   JWT_REF="$(openssl rand -hex 32)"
 
-  read -rp "Owner Email [yashveerog@lavidacasa.in]: " OWNER_EMAIL
-  OWNER_EMAIL="${OWNER_EMAIL:-yashveerog@lavidacasa.in}"
+  read -rp "Owner Email [yashveerog@lavidacasa.in]: " INPUT_EMAIL
+  OWNER_EMAIL="${INPUT_EMAIL:-yashveerog@lavidacasa.in}"
 
   read -rsp "Owner Password (leave blank to auto-generate): " OWNER_PASS
   echo ""
@@ -33,12 +36,9 @@ if [ ! -f .env ]; then
     echo "Generated Owner Password: $OWNER_PASS (save this now!)"
   fi
 
-  read -rp "Cafe Domain or Public IP (e.g. pos.lavidacasa.in or leave blank for *): " DOMAIN_OR_IP
-  if [ -n "$DOMAIN_OR_IP" ]; then
-    CORS_VAL="https://${DOMAIN_OR_IP},http://${DOMAIN_OR_IP}"
-  else
-    CORS_VAL="*"
-  fi
+  read -rp "Cafe Domain [lavidacasa.guardianslegalsolutions.com]: " INPUT_DOMAIN
+  DOMAIN_OR_IP="${INPUT_DOMAIN:-lavidacasa.guardianslegalsolutions.com}"
+  CORS_VAL="https://${DOMAIN_OR_IP},http://${DOMAIN_OR_IP},http://187.127.188.22"
 
   cat > .env <<EOF
 POSTGRES_PASSWORD=${PG_PASS}
@@ -69,11 +69,20 @@ fi
 # 5. Build and launch stack
 docker compose -f docker-compose.prod.yml up -d --build
 
-# 6. Install daily 03:00 AM IST PostgreSQL backup cron job
+# 6. Install daily 03:00 AM automated PostgreSQL backup cron job
 chmod +x deploy/scripts/backup-db.sh deploy/scripts/restore-db.sh deploy/scripts/enable-ssl.sh
-CRON_JOB="0 3 * * * ${ROOT_DIR}/deploy/scripts/backup-db.sh >> ${ROOT_DIR}/backups/backup.log 2>&1"
-(crontab -l 2>/dev/null | grep -v "deploy/scripts/backup-db.sh"; echo "$CRON_JOB") | crontab -
+CRON_BACKUP="0 3 * * * ${ROOT_DIR}/deploy/scripts/backup-db.sh >> ${ROOT_DIR}/backups/backup.log 2>&1"
+(crontab -l 2>/dev/null | grep -v "deploy/scripts/backup-db.sh"; echo "$CRON_BACKUP") | crontab -
+
+# 7. Offer immediate HTTPS activation via Let's Encrypt
+read -rp "Enable free Let's Encrypt HTTPS now for ${DOMAIN_OR_IP}? [Y/n]: " ENABLE_SSL
+ENABLE_SSL="${ENABLE_SSL:-Y}"
+if [[ "$ENABLE_SSL" =~ ^[Yy]$ ]]; then
+  echo "Waiting 10 seconds for Nginx & services to settle..."
+  sleep 10
+  ./deploy/scripts/enable-ssl.sh "$DOMAIN_OR_IP" "$OWNER_EMAIL"
+fi
 
 echo "=== Deployment Complete ==="
-echo "Check containers: docker compose -f docker-compose.prod.yml ps"
-echo "Access POS at: http://$(hostname -I | awk '{print $1}')"
+docker compose -f docker-compose.prod.yml ps
+echo "Access La Vida Casa POS at: https://${DOMAIN_OR_IP}"
