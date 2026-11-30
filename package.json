@@ -1,0 +1,27 @@
+{
+  "name": "la-vida-casa-pos",
+  "version": "1.0.0",
+  "private": true,
+  "description": "La Vida Casa - Single-Cafe POS, Billing & Sales Management System",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:api": "npm run start:dev --workspace=apps/api",
+    "dev:web": "npm run dev --workspace=apps/web",
+    "build:api": "npm run build --workspace=apps/api",
+    "build:web": "npm run build --workspace=apps/web",
+    "build": "npm run build:api && npm run build:web",
+    "prisma:generate": "npm run prisma:generate --workspace=apps/api",
+    "prisma:migrate": "npm run prisma:migrate --workspace=apps/api",
+    "prisma:seed": "npm run prisma:seed --workspace=apps/api",
+    "test:api": "npm run test --workspace=apps/api",
+    "test:e2e": "npm run test:e2e --workspace=apps/api",
+    "db:start": "powershell -ExecutionPolicy Bypass -File scripts/db-start.ps1",
+    "db:stop": "powershell -ExecutionPolicy Bypass -File scripts/db-stop.ps1",
+    "db:backup": "powershell -ExecutionPolicy Bypass -File scripts/db-backup.ps1"
+  },
+  "devDependencies": {
+    "sharp": "^0.33.5"
+  }
+}

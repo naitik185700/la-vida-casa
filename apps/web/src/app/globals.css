@@ -1,0 +1,69 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --background: 36 100% 95%;
+  --foreground: 18 36% 20%;
+  --card: 0 0% 100%;
+  --card-foreground: 18 36% 20%;
+  --primary: 352 75% 32%;
+  --primary-foreground: 36 100% 96%;
+  --secondary: 34 62% 90%;
+  --secondary-foreground: 18 36% 24%;
+  --muted: 34 45% 91%;
+  --muted-foreground: 18 25% 42%;
+  --accent: 0 64% 77%;
+  --accent-foreground: 352 74% 24%;
+  --destructive: 0 72% 45%;
+  --destructive-foreground: 0 0% 100%;
+  --border: 30 38% 83%;
+  --input: 30 38% 83%;
+  --ring: 352 75% 32%;
+  --radius: 1rem;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    background-color: #FFF4E4;
+    color: #3E2419;
+    font-feature-settings: "tnum" on, "lnum" on;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom cozy scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #F5E7D4;
+}
+::-webkit-scrollbar-thumb {
+  background: #C79A8B;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #8E1425;
+}
+
+/* Thermal & A4 Print Styles */
+@media print {
+  body {
+    background: #FFFFFF !important;
+    color: #000000 !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+}

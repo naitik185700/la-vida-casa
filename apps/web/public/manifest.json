@@ -1,0 +1,22 @@
+{
+  "name": "La Vida Casa POS & Cafe Management",
+  "short_name": "La Vida Casa",
+  "description": "La Vida Casa Cafe Point of Sale, Billing & Sales Management System (ESTD. 2026)",
+  "start_url": "/pos",
+  "display": "standalone",
+  "background_color": "#FFF4E4",
+  "theme_color": "#8E1425",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/brand/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/brand/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

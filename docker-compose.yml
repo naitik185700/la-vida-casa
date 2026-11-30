@@ -1,0 +1,57 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: lavidacasa-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: lavidacasa
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-lavidacasa_prod_2026}
+      POSTGRES_DB: lavidacasa
+      TZ: Asia/Kolkata
+    ports:
+      - "5432:5432"
+    volumes:
+      - lavidacasa_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lavidacasa -d lavidacasa"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: lavidacasa-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://lavidacasa:${POSTGRES_PASSWORD:-lavidacasa_prod_2026}@postgres:5432/lavidacasa?schema=public
+      JWT_SECRET: ${JWT_SECRET:-lvc-docker-jwt-secret-change-in-production}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-lvc-docker-refresh-secret-change-in-production}
+      API_PORT: 4000
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
+      SEED_OWNER_EMAIL: ${SEED_OWNER_EMAIL:-owner@lavidacasa.in}
+      SEED_OWNER_PASSWORD: ${SEED_OWNER_PASSWORD:-LaVidaOwner@2026}
+      SEED_CASHIER_EMAIL: ${SEED_CASHIER_EMAIL:-cashier@lavidacasa.in}
+      SEED_CASHIER_PASSWORD: ${SEED_CASHIER_PASSWORD:-LaVidaCashier@2026}
+    ports:
+      - "4000:4000"
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:4000/api/v1}
+    container_name: lavidacasa-web
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "3000:3000"
+
+volumes:
+  lavidacasa_pgdata:

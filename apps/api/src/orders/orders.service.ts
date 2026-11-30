@@ -1,0 +1,911 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  DiscountType,
+  KitchenStatus,
+  OrderStatus,
+  OrderType,
+  PaymentMethod,
+  PaymentRecordStatus,
+  PaymentStatus,
+  Prisma,
+  StockMovementType,
+} from '@prisma/client';
+import { AuditService } from '../audit/audit.service';
+import { formatIstDate } from '../common/date-range.util';
+import {
+  calculateOrderPricing,
+  fromPaise,
+  paiseToDb,
+  toPaise,
+} from '../common/decimal.util';
+import { PrismaService } from '../prisma/prisma.service';
+
+export interface CreateOrderItemInput {
+  productId: string;
+  variantId?: string | null;
+  quantity: number;
+  instructions?: string | null;
+}
+
+export interface PaymentEntryInput {
+  method: PaymentMethod;
+  amount: number;
+  reference?: string | null;
+  idempotencyKey?: string | null;
+}
+
+export interface CreateOrderInput {
+  orderType?: OrderType;
+  tableNumber?: string | null;
+  customerId?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  notes?: string | null;
+  discountType?: DiscountType | null;
+  discountValue?: number | null;
+  discountReason?: string | null;
+  discountCode?: string | null;
+  idempotencyKey?: string | null;
+  items: CreateOrderItemInput[];
+  payments?: PaymentEntryInput[];
+  completeImmediately?: boolean;
+}
+
+export interface RefundItemInput {
+  orderItemId: string;
+  quantity: number;
+}
+
+export interface RefundOrderInput {
+  amount?: number;
+  method: PaymentMethod;
+  reason: string;
+  isFullRefund?: boolean;
+  items?: RefundItemInput[];
+}
+
+const ORDER_INCLUDE = {
+  items: { orderBy: { createdAt: 'asc' as const } },
+  payments: { orderBy: { paidAt: 'asc' as const } },
+  invoice: true,
+  refunds: { orderBy: { createdAt: 'asc' as const } },
+  kitchenTicket: true,
+  customer: true,
+  cashier: {
+    select: { id: true, name: true, email: true, role: { select: { name: true, displayName: true } } },
+  },
+};
+
+function serializeOrder(order: any) {
+  return {
+    ...order,
+    subtotalAmount: Number(order.subtotalAmount),
+    discountValue: order.discountValue !== null ? Number(order.discountValue) : null,
+    discountAmount: Number(order.discountAmount),
+    taxRate: Number(order.taxRate),
+    taxableAmount: Number(order.taxableAmount),
+    cgstAmount: Number(order.cgstAmount),
+    sgstAmount: Number(order.sgstAmount),
+    taxAmount: Number(order.taxAmount),
+    totalAmount: Number(order.totalAmount),
+    paidAmount: Number(order.paidAmount),
+    refundedAmount: Number(order.refundedAmount),
+    items: (order.items || []).map((item: any) => ({
+      ...item,
+      unitPrice: Number(item.unitPrice),
+      unitCost: item.unitCost !== null ? Number(item.unitCost) : null,
+      lineGross: Number(item.lineGross),
+      allocatedDiscount: Number(item.allocatedDiscount),
+      taxableAmount: Number(item.taxableAmount),
+      taxAmount: Number(item.taxAmount),
+      lineTotal: Number(item.lineTotal),
+      refundedAmount: Number(item.refundedAmount),
+    })),
+    payments: (order.payments || []).map((p: any) => ({
+      ...p,
+      amount: Number(p.amount),
+    })),
+    refunds: (order.refunds || []).map((r: any) => ({
+      ...r,
+      amount: Number(r.amount),
+    })),
+  };
+}
+
+@Injectable()
+export class OrdersService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly audit: AuditService,
+  ) {}
+
+  private async deductInventoryIfConfigured(
+    tx: Prisma.TransactionClient,
+    orderId: string,
+    actorId: string,
+  ) {
+    const order = await tx.order.findUnique({
+      where: { id: orderId },
+      include: { items: true },
+    });
+    if (!order || order.inventoryDeducted) return;
+
+    // Atomically lock inventoryDeducted = true first so concurrent transitions cannot deduct twice
+    const locked = await tx.order.updateMany({
+      where: { id: orderId, inventoryDeducted: false },
+      data: { inventoryDeducted: true },
+    });
+    if (locked.count === 0) return;
+
+    for (const item of order.items) {
+      let recipe = null;
+      if (item.variantId) {
+        recipe = await tx.recipe.findFirst({
+          where: { productId: item.productId, variantId: item.variantId, isActive: true },
+          include: { items: { include: { ingredient: { include: { inventory: true } } } } },
+        });
+      }
+      if (!recipe) {
+        recipe = await tx.recipe.findFirst({
+          where: { productId: item.productId, variantId: null, isActive: true },
+          include: { items: { include: { ingredient: { include: { inventory: true } } } } },
+        });
+      }
+
+      if (!recipe || recipe.items.length === 0) {
+        continue;
+      }
+
+      let computedUnitCost = 0;
+      for (const rItem of recipe.items) {
+        const deductQty = Number(rItem.quantity) * item.quantity;
+        computedUnitCost += Number(rItem.quantity) * Number(rItem.ingredient.costPerUnit);
+
+        const inv = rItem.ingredient.inventory;
+        if (!inv) continue;
+
+        const nextStock = Number(inv.currentStock) - deductQty;
+        await tx.inventory.update({
+          where: { id: inv.id },
+          data: { currentStock: nextStock.toFixed(3) },
+        });
+
+        await tx.stockMovement.create({
+          data: {
+            ingredientId: rItem.ingredientId,
+            type: StockMovementType.ORDER_DEDUCTION,
+            quantity: (-deductQty).toFixed(3),
+            balanceAfter: nextStock.toFixed(3),
+            unitCost: rItem.ingredient.costPerUnit,
+            referenceType: 'Order',
+            referenceId: order.id,
+            notes: `Auto-deducted for ${order.orderNumber} (${item.productName} × ${item.quantity})`,
+            createdById: actorId,
+          },
+        });
+      }
+
+      // Snapshot recipe COGS on OrderItem if unitCost wasn't explicitly configured on menu item
+      if (item.unitCost === null && computedUnitCost > 0) {
+        await tx.orderItem.update({
+          where: { id: item.id },
+          data: { unitCost: computedUnitCost.toFixed(2) },
+        });
+      }
+    }
+  }
+
+  private async ensureInvoiceInTx(
+    tx: Prisma.TransactionClient,
+    orderId: string,
+    settings: { invoicePrefix: string; cafeName: string; tagline: string; address: string; phone: string; email: string; gstin: string | null; receiptFooter: string },
+  ) {
+    const existing = await tx.invoice.findUnique({ where: { orderId } });
+    if (existing) return existing;
+
+    const updatedSettings = await tx.businessSettings.update({
+      where: { id: 'default' },
+      data: { nextInvoiceSeq: { increment: 1 } },
+    });
+    const seq = updatedSettings.nextInvoiceSeq - 1;
+    const dateStamp = formatIstDate(new Date()).replace(/-/g, '');
+    const invoiceNumber = `${settings.invoicePrefix}/INV/${dateStamp}/${String(seq).padStart(4, '0')}`;
+
+    const fullOrder = await tx.order.findUnique({
+      where: { id: orderId },
+      include: { items: true, payments: true },
+    });
+
+    return tx.invoice.create({
+      data: {
+        orderId,
+        invoiceNumber,
+        sequenceNumber: seq,
+        snapshotJson: {
+          cafeName: settings.cafeName,
+          tagline: settings.tagline,
+          address: settings.address,
+          phone: settings.phone,
+          email: settings.email,
+          gstin: settings.gstin,
+          receiptFooter: settings.receiptFooter,
+          orderNumber: fullOrder?.orderNumber,
+          totalAmount: fullOrder ? Number(fullOrder.totalAmount) : 0,
+        },
+      },
+    });
+  }
+
+  private async applyPaymentsInTx(
+    tx: Prisma.TransactionClient,
+    orderId: string,
+    payments: PaymentEntryInput[],
+    actorId: string,
+    shiftId: string | null,
+    completeImmediately: boolean,
+  ) {
+    if (payments.length === 0) return;
+
+    const order = await tx.order.findUnique({
+      where: { id: orderId },
+      include: { payments: true },
+    });
+    if (!order) throw new NotFoundException('Order not found');
+    if (order.status === OrderStatus.CANCELLED || order.status === OrderStatus.REFUNDED) {
+      throw new BadRequestException(`Cannot record payment for ${order.status} order`);
+    }
+
+    const totalPaise = toPaise(order.totalAmount);
+    let currentPaidPaise = toPaise(order.paidAmount);
+    let newlyRecordedCount = 0;
+
+    for (const p of payments) {
+      if (p.amount <= 0) {
+        throw new BadRequestException('Payment amount must be greater than zero');
+      }
+      if (p.idempotencyKey) {
+        const dup = await tx.payment.findUnique({ where: { idempotencyKey: p.idempotencyKey } });
+        if (dup) {
+          throw new ConflictException(`Duplicate payment submission blocked (${p.idempotencyKey})`);
+        }
+      }
+      const addPaise = toPaise(p.amount);
+      if (currentPaidPaise + addPaise > totalPaise) {
+        throw new BadRequestException(
+          `Payment total exceeds payable amount (remaining: ₹${fromPaise(totalPaise - currentPaidPaise)})`,
+        );
+      }
+      await tx.payment.create({
+        data: {
+          orderId,
+          shiftId,
+          recordedById: actorId,
+          method: p.method,
+          amount: paiseToDb(addPaise),
+          reference: p.reference?.trim() || null,
+          idempotencyKey: p.idempotencyKey ?? null,
+          status: PaymentRecordStatus.CAPTURED,
+        },
+      });
+      currentPaidPaise += addPaise;
+      newlyRecordedCount++;
+    }
+
+    if (newlyRecordedCount === 0) return;
+
+    const nextPaymentStatus =
+      currentPaidPaise >= totalPaise
+        ? PaymentStatus.PAID
+        : currentPaidPaise > 0
+          ? PaymentStatus.PARTIAL
+          : PaymentStatus.PENDING;
+
+    const shouldComplete =
+      completeImmediately && nextPaymentStatus === PaymentStatus.PAID;
+
+    const nextOrderStatus = shouldComplete
+      ? OrderStatus.COMPLETED
+      : order.status === OrderStatus.NEW && nextPaymentStatus === PaymentStatus.PAID
+        ? OrderStatus.CONFIRMED
+        : order.status;
+
+    await tx.order.update({
+      where: { id: orderId },
+      data: {
+        paidAmount: paiseToDb(currentPaidPaise),
+        paymentStatus: nextPaymentStatus,
+        status: nextOrderStatus,
+        ...(shouldComplete && !order.completedAt ? { completedAt: new Date() } : {}),
+      },
+    });
+
+    if (nextPaymentStatus === PaymentStatus.PAID) {
+      const settings = await tx.businessSettings.findUnique({ where: { id: 'default' } });
+      if (settings) {
+        await this.ensureInvoiceInTx(tx, orderId, settings);
+      }
+      await tx.kitchenTicket.updateMany({
+        where: { orderId },
+        data: {
+          status: shouldComplete ? KitchenStatus.COMPLETED : KitchenStatus.ACCEPTED,
+          ...(shouldComplete ? { completedAt: new Date() } : { acceptedAt: new Date() }),
+        },
+      });
+      await this.deductInventoryIfConfigured(tx, orderId, actorId);
+    }
+  }
+
+  async createOrder(input: CreateOrderInput, actorId: string) {
+    if (!input.items || input.items.length === 0) {
+      throw new BadRequestException('Order must contain at least one item');
+    }
+
+    if (input.idempotencyKey) {
+      const existingOrder = await this.prisma.order.findUnique({
+        where: { idempotencyKey: input.idempotencyKey },
+        include: ORDER_INCLUDE,
+      });
+      if (existingOrder) {
+        return serializeOrder(existingOrder);
+      }
+    }
+
+    const orderId = await this.prisma.$transaction(async (tx) => {
+      const settings = await tx.businessSettings.findUniqueOrThrow({ where: { id: 'default' } });
+
+      // Optional walk-in or registered customer link
+      let resolvedCustomerId = input.customerId ?? null;
+      if (!resolvedCustomerId && input.customerPhone?.trim()) {
+        const phone = input.customerPhone.trim();
+        const existingCust = await tx.customer.findUnique({ where: { phone } });
+        if (existingCust) {
+          resolvedCustomerId = existingCust.id;
+        } else if (input.customerName?.trim()) {
+          const createdCust = await tx.customer.create({
+            data: { name: input.customerName.trim(), phone },
+          });
+          resolvedCustomerId = createdCust.id;
+        }
+      }
+
+      // Active shift if cashier opened one
+      const activeShift = await tx.shift.findFirst({
+        where: { userId: actorId, status: 'OPEN' },
+        orderBy: { openedAt: 'desc' },
+      });
+
+      // Validate products & variants directly from database
+      const resolvedItems: Array<{
+        productId: string;
+        variantId: string | null;
+        productName: string;
+        categoryName: string;
+        variantName: string | null;
+        unitPrice: Prisma.Decimal;
+        unitCost: Prisma.Decimal | null;
+        quantity: number;
+        instructions: string | null;
+      }> = [];
+
+      for (const line of input.items) {
+        const product = await tx.product.findUnique({
+          where: { id: line.productId },
+          include: { category: true, variants: true },
+        });
+        if (!product || product.isArchived || !product.isAvailable) {
+          throw new BadRequestException(
+            `Product "${product?.name ?? line.productId}" is unavailable or archived`,
+          );
+        }
+
+        let variant = null;
+        if (line.variantId) {
+          variant = product.variants.find((v) => v.id === line.variantId);
+          if (!variant || variant.isArchived || !variant.isAvailable) {
+            throw new BadRequestException(
+              `Selected variant for "${product.name}" is unavailable`,
+            );
+          }
+        } else if (product.hasVariants && product.variants.length > 0) {
+          variant =
+            product.variants.find((v) => v.isDefault && !v.isArchived && v.isAvailable) ||
+            product.variants.find((v) => !v.isArchived && v.isAvailable) ||
+            null;
+          if (!variant) {
+            throw new BadRequestException(`No available variant found for "${product.name}"`);
+          }
+        }
+
+        const unitPrice = variant ? variant.price : product.basePrice;
+        const unitCost = variant?.costPrice ?? product.costPrice ?? null;
+
+        resolvedItems.push({
+          productId: product.id,
+          variantId: variant ? variant.id : null,
+          productName: product.name,
+          categoryName: product.category.name,
+          variantName: variant ? variant.name : null,
+          unitPrice,
+          unitCost,
+          quantity: line.quantity,
+          instructions: line.instructions?.trim() || null,
+        });
+      }
+
+      // Resolve optional discount code or manual discount
+      let discountRow = null;
+      let discountType = input.discountType ?? null;
+      let discountValue = input.discountValue ?? null;
+      let maxDiscount: Prisma.Decimal | null = null;
+      let discountReason = input.discountReason?.trim() || null;
+
+      if (input.discountCode?.trim()) {
+        discountRow = await tx.discount.findUnique({
+          where: { code: input.discountCode.trim().toUpperCase() },
+        });
+        if (!discountRow || !discountRow.isActive) {
+          throw new BadRequestException(`Discount code "${input.discountCode}" is invalid or inactive`);
+        }
+        discountType = discountRow.type;
+        discountValue = Number(discountRow.value);
+        maxDiscount = discountRow.maxDiscount;
+        discountReason = discountReason || discountRow.name;
+      }
+
+      const pricing = calculateOrderPricing(
+        resolvedItems.map((i) => ({ unitPrice: i.unitPrice, quantity: i.quantity })),
+        discountType && discountValue !== null
+          ? { type: discountType, value: discountValue, maxDiscount }
+          : null,
+        {
+          gstEnabled: settings.gstEnabled,
+          gstRate: settings.gstRate,
+          taxMode: settings.taxMode,
+        },
+      );
+
+      if (discountRow?.minOrder && pricing.subtotalPaise < toPaise(discountRow.minOrder)) {
+        throw new BadRequestException(
+          `Minimum order amount for "${discountRow.code}" is ₹${Number(discountRow.minOrder)}`,
+        );
+      }
+
+      const updatedSettings = await tx.businessSettings.update({
+        where: { id: 'default' },
+        data: { nextOrderSeq: { increment: 1 } },
+      });
+      const orderSeq = updatedSettings.nextOrderSeq - 1;
+      const dateStamp = formatIstDate(new Date()).replace(/-/g, '');
+      const orderNumber = `${settings.invoicePrefix}-ORD-${dateStamp}-${String(orderSeq).padStart(4, '0')}`;
+      const ticketNumber = `KOT-${dateStamp}-${String(orderSeq).padStart(4, '0')}`;
+
+      const createdOrder = await tx.order.create({
+        data: {
+          orderNumber,
+          idempotencyKey: input.idempotencyKey ?? null,
+          orderType: input.orderType ?? OrderType.DINE_IN,
+          status: OrderStatus.NEW,
+          paymentStatus: PaymentStatus.PENDING,
+          cashierId: actorId,
+          customerId: resolvedCustomerId,
+          shiftId: activeShift?.id ?? null,
+          discountId: discountRow?.id ?? null,
+          tableNumber: input.tableNumber?.trim() || null,
+          notes: input.notes?.trim() || null,
+          subtotalAmount: paiseToDb(pricing.subtotalPaise),
+          discountType: discountType ?? null,
+          discountValue: discountValue !== null ? discountValue.toFixed(2) : null,
+          discountAmount: paiseToDb(pricing.discountPaise),
+          discountReason,
+          taxMode: pricing.taxMode,
+          taxRate: pricing.effectiveTaxRate.toFixed(2),
+          taxableAmount: paiseToDb(pricing.taxablePaise),
+          cgstAmount: paiseToDb(pricing.cgstPaise),
+          sgstAmount: paiseToDb(pricing.sgstPaise),
+          taxAmount: paiseToDb(pricing.taxPaise),
+          totalAmount: paiseToDb(pricing.totalPaise),
+          paidAmount: '0.00',
+          refundedAmount: '0.00',
+          items: {
+            create: resolvedItems.map((item, idx) => {
+              const lineCalc = pricing.lines[idx];
+              return {
+                productId: item.productId,
+                variantId: item.variantId,
+                productName: item.productName,
+                categoryName: item.categoryName,
+                variantName: item.variantName,
+                unitPrice: item.unitPrice,
+                unitCost: item.unitCost,
+                quantity: item.quantity,
+                lineGross: paiseToDb(lineCalc.lineGrossPaise),
+                allocatedDiscount: paiseToDb(lineCalc.allocatedDiscountPaise),
+                taxableAmount: paiseToDb(lineCalc.taxablePaise),
+                taxAmount: paiseToDb(lineCalc.taxPaise),
+                lineTotal: paiseToDb(lineCalc.lineTotalPaise),
+                instructions: item.instructions,
+              };
+            }),
+          },
+          kitchenTicket: {
+            create: {
+              ticketNumber,
+              status: KitchenStatus.NEW,
+            },
+          },
+        },
+      });
+
+      if (input.payments && input.payments.length > 0) {
+        await this.applyPaymentsInTx(
+          tx,
+          createdOrder.id,
+          input.payments,
+          actorId,
+          activeShift?.id ?? null,
+          Boolean(input.completeImmediately),
+        );
+      }
+
+      await this.audit.log(
+        {
+          userId: actorId,
+          action: 'ORDER_CREATED',
+          entityType: 'Order',
+          entityId: createdOrder.id,
+          details: {
+            orderNumber,
+            totalAmount: fromPaise(pricing.totalPaise),
+            itemCount: resolvedItems.reduce((s, i) => s + i.quantity, 0),
+          },
+        },
+        tx,
+      );
+
+      return createdOrder.id;
+    });
+
+    return this.getOrderById(orderId);
+  }
+
+  async recordPayments(
+    orderId: string,
+    payments: PaymentEntryInput[],
+    actorId: string,
+    completeImmediately = false,
+  ) {
+    if (!payments || payments.length === 0) {
+      throw new BadRequestException('At least one payment entry is required');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      const activeShift = await tx.shift.findFirst({
+        where: { userId: actorId, status: 'OPEN' },
+        orderBy: { openedAt: 'desc' },
+      });
+      await this.applyPaymentsInTx(
+        tx,
+        orderId,
+        payments,
+        actorId,
+        activeShift?.id ?? null,
+        completeImmediately,
+      );
+      await this.audit.log(
+        {
+          userId: actorId,
+          action: 'ORDER_PAYMENT_RECORDED',
+          entityType: 'Order',
+          entityId: orderId,
+          details: { payments },
+        },
+        tx,
+      );
+    });
+
+    return this.getOrderById(orderId);
+  }
+
+  async updateStatus(orderId: string, nextStatus: OrderStatus, actorId: string) {
+    if (nextStatus === OrderStatus.CANCELLED || nextStatus === OrderStatus.REFUNDED) {
+      throw new BadRequestException('Use cancel or refund endpoints for cancellations/refunds');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      const order = await tx.order.findUnique({ where: { id: orderId } });
+      if (!order) throw new NotFoundException('Order not found');
+      if (order.status === OrderStatus.CANCELLED || order.status === OrderStatus.REFUNDED) {
+        throw new BadRequestException(`Cannot transition a ${order.status} order`);
+      }
+
+      const now = new Date();
+      await tx.order.update({
+        where: { id: orderId },
+        data: {
+          status: nextStatus,
+          ...(nextStatus === OrderStatus.COMPLETED && !order.completedAt
+            ? { completedAt: now }
+            : {}),
+        },
+      });
+
+      const kitchenMap: Partial<Record<OrderStatus, KitchenStatus>> = {
+        [OrderStatus.NEW]: KitchenStatus.NEW,
+        [OrderStatus.CONFIRMED]: KitchenStatus.ACCEPTED,
+        [OrderStatus.PREPARING]: KitchenStatus.PREPARING,
+        [OrderStatus.READY]: KitchenStatus.READY,
+        [OrderStatus.COMPLETED]: KitchenStatus.COMPLETED,
+      };
+      const kStatus = kitchenMap[nextStatus];
+      if (kStatus) {
+        await tx.kitchenTicket.updateMany({
+          where: { orderId },
+          data: {
+            status: kStatus,
+            ...(kStatus === KitchenStatus.ACCEPTED ? { acceptedAt: now } : {}),
+            ...(kStatus === KitchenStatus.PREPARING ? { startedAt: now } : {}),
+            ...(kStatus === KitchenStatus.READY ? { readyAt: now } : {}),
+            ...(kStatus === KitchenStatus.COMPLETED ? { completedAt: now } : {}),
+          },
+        });
+      }
+
+      if (nextStatus === OrderStatus.CONFIRMED || nextStatus === OrderStatus.COMPLETED) {
+        await this.deductInventoryIfConfigured(tx, orderId, actorId);
+      }
+
+      await this.audit.log(
+        {
+          userId: actorId,
+          action: 'ORDER_STATUS_UPDATED',
+          entityType: 'Order',
+          entityId: orderId,
+          details: { previousStatus: order.status, nextStatus },
+        },
+        tx,
+      );
+    });
+
+    return this.getOrderById(orderId);
+  }
+
+  async cancelOrder(orderId: string, reason: string, actorId: string) {
+    if (!reason || reason.trim().length < 3) {
+      throw new BadRequestException('Cancellation reason is required');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      const order = await tx.order.findUnique({ where: { id: orderId } });
+      if (!order) throw new NotFoundException('Order not found');
+      if (order.status === OrderStatus.CANCELLED) {
+        throw new BadRequestException('Order is already cancelled');
+      }
+      if (order.status === OrderStatus.REFUNDED) {
+        throw new BadRequestException('Order is already refunded');
+      }
+      if (toPaise(order.paidAmount) > toPaise(order.refundedAmount)) {
+        throw new BadRequestException(
+          'Paid order must be refunded before cancellation or processed via refund',
+        );
+      }
+
+      await tx.order.update({
+        where: { id: orderId },
+        data: {
+          status: OrderStatus.CANCELLED,
+          paymentStatus: PaymentStatus.CANCELLED,
+          cancelledAt: new Date(),
+          cancelReason: reason.trim(),
+          cancelledById: actorId,
+        },
+      });
+
+      await tx.kitchenTicket.updateMany({
+        where: { orderId },
+        data: { status: KitchenStatus.CANCELLED },
+      });
+
+      await this.audit.log(
+        {
+          userId: actorId,
+          action: 'ORDER_CANCELLED',
+          entityType: 'Order',
+          entityId: orderId,
+          details: { orderNumber: order.orderNumber, reason: reason.trim() },
+        },
+        tx,
+      );
+    });
+
+    return this.getOrderById(orderId);
+  }
+
+  async refundOrder(orderId: string, input: RefundOrderInput, actorId: string) {
+    if (!input.reason || input.reason.trim().length < 3) {
+      throw new BadRequestException('Refund reason is required');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      const order = await tx.order.findUnique({
+        where: { id: orderId },
+        include: { items: true },
+      });
+      if (!order) throw new NotFoundException('Order not found');
+
+      const paidPaise = toPaise(order.paidAmount);
+      const alreadyRefundedPaise = toPaise(order.refundedAmount);
+      const maxRefundablePaise = paidPaise - alreadyRefundedPaise;
+      if (maxRefundablePaise <= 0) {
+        throw new BadRequestException('No refundable captured payment remains on this order');
+      }
+
+      let refundPaise = 0;
+      const itemRefundUpdates: Array<{ id: string; addQty: number; addPaise: number }> = [];
+
+      if (input.isFullRefund) {
+        refundPaise = maxRefundablePaise;
+        for (const item of order.items) {
+          const remQty = item.quantity - item.refundedQuantity;
+          const remPaise = toPaise(item.lineTotal) - toPaise(item.refundedAmount);
+          if (remQty > 0 || remPaise > 0) {
+            itemRefundUpdates.push({ id: item.id, addQty: remQty, addPaise: remPaise });
+          }
+        }
+      } else if (input.items && input.items.length > 0) {
+        for (const ri of input.items) {
+          const item = order.items.find((i) => i.id === ri.orderItemId);
+          if (!item) throw new BadRequestException(`Order item ${ri.orderItemId} not found`);
+          const remQty = item.quantity - item.refundedQuantity;
+          if (ri.quantity <= 0 || ri.quantity > remQty) {
+            throw new BadRequestException(`Invalid refund quantity for ${item.productName}`);
+          }
+          const lineNetPaise = toPaise(item.lineTotal);
+          const itemRefundPaise = Math.round((lineNetPaise * ri.quantity) / item.quantity);
+          refundPaise += itemRefundPaise;
+          itemRefundUpdates.push({ id: item.id, addQty: ri.quantity, addPaise: itemRefundPaise });
+        }
+        if (input.amount !== undefined) {
+          refundPaise = toPaise(input.amount);
+        }
+      } else if (input.amount !== undefined) {
+        refundPaise = toPaise(input.amount);
+      }
+
+      if (refundPaise <= 0 || refundPaise > maxRefundablePaise) {
+        throw new BadRequestException(
+          `Refund amount must be between ₹0.01 and ₹${fromPaise(maxRefundablePaise)}`,
+        );
+      }
+
+      for (const u of itemRefundUpdates) {
+        const cur = order.items.find((i) => i.id === u.id)!;
+        await tx.orderItem.update({
+          where: { id: u.id },
+          data: {
+            refundedQuantity: cur.refundedQuantity + u.addQty,
+            refundedAmount: paiseToDb(toPaise(cur.refundedAmount) + u.addPaise),
+          },
+        });
+      }
+
+      const nextRefundedTotalPaise = alreadyRefundedPaise + refundPaise;
+      const isNowFull = nextRefundedTotalPaise >= paidPaise;
+      const refundNumber = `LVC-REF-${formatIstDate(new Date()).replace(/-/g, '')}-${Date.now().toString().slice(-5)}`;
+
+      await tx.refund.create({
+        data: {
+          refundNumber,
+          orderId,
+          processedById: actorId,
+          amount: paiseToDb(refundPaise),
+          method: input.method,
+          reason: input.reason.trim(),
+          isFullRefund: isNowFull,
+          itemsJson: itemRefundUpdates.length > 0 ? itemRefundUpdates : undefined,
+        },
+      });
+
+      await tx.order.update({
+        where: { id: orderId },
+        data: {
+          refundedAmount: paiseToDb(nextRefundedTotalPaise),
+          paymentStatus: isNowFull ? PaymentStatus.REFUNDED : PaymentStatus.PARTIALLY_REFUNDED,
+          ...(isNowFull ? { status: OrderStatus.REFUNDED } : {}),
+        },
+      });
+
+      await this.audit.log(
+        {
+          userId: actorId,
+          action: 'ORDER_REFUNDED',
+          entityType: 'Order',
+          entityId: orderId,
+          details: {
+            refundNumber,
+            refundAmount: fromPaise(refundPaise),
+            method: input.method,
+            reason: input.reason.trim(),
+            isFullRefund: isNowFull,
+          },
+        },
+        tx,
+      );
+    });
+
+    return this.getOrderById(orderId);
+  }
+
+  async getOrderById(id: string) {
+    const order = await this.prisma.order.findUnique({
+      where: { id },
+      include: ORDER_INCLUDE,
+    });
+    if (!order) throw new NotFoundException('Order not found');
+    return serializeOrder(order);
+  }
+
+  async listOrders(params: {
+    search?: string;
+    status?: OrderStatus;
+    paymentStatus?: PaymentStatus;
+    paymentMethod?: PaymentMethod;
+    orderType?: OrderType;
+    cashierId?: string;
+    startDate?: Date;
+    endDate?: Date;
+    page?: number;
+    limit?: number;
+  }) {
+    const page = Math.max(1, params.page ?? 1);
+    const limit = Math.min(100, Math.max(1, params.limit ?? 25));
+
+    const where: Prisma.OrderWhereInput = {};
+    if (params.status) where.status = params.status;
+    if (params.paymentStatus) where.paymentStatus = params.paymentStatus;
+    if (params.orderType) where.orderType = params.orderType;
+    if (params.cashierId) where.cashierId = params.cashierId;
+    if (params.paymentMethod) {
+      where.payments = { some: { method: params.paymentMethod, status: PaymentRecordStatus.CAPTURED } };
+    }
+    if (params.startDate || params.endDate) {
+      where.createdAt = {
+        ...(params.startDate ? { gte: params.startDate } : {}),
+        ...(params.endDate ? { lte: params.endDate } : {}),
+      };
+    }
+    if (params.search?.trim()) {
+      const q = params.search.trim();
+      where.OR = [
+        { orderNumber: { contains: q, mode: 'insensitive' } },
+        { invoice: { invoiceNumber: { contains: q, mode: 'insensitive' } } },
+        { customer: { name: { contains: q, mode: 'insensitive' } } },
+        { customer: { phone: { contains: q, mode: 'insensitive' } } },
+        { items: { some: { productName: { contains: q, mode: 'insensitive' } } } },
+      ];
+    }
+
+    const [rows, total] = await Promise.all([
+      this.prisma.order.findMany({
+        where,
+        include: ORDER_INCLUDE,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      this.prisma.order.count({ where }),
+    ]);
+
+    return {
+      items: rows.map(serializeOrder),
+      total,
+      page,
+      limit,
+      totalPages: Math.ceil(total / limit),
+    };
+  }
+}
