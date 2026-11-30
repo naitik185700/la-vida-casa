@@ -66,8 +66,8 @@ services:
       web:
         condition: service_healthy
     ports:
-      - "80:80"
-      - "443:443"
+      - "${NGINX_HTTP_BIND:-0.0.0.0:80}:80"
+      - "${NGINX_HTTPS_BIND:-0.0.0.0:443}:443"
     volumes:
       - ./deploy/nginx/conf.d:/etc/nginx/conf.d:ro
       - ./deploy/certbot/www:/var/www/certbot:ro

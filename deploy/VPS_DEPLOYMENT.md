@@ -10,8 +10,6 @@ Configured for **`lavidacasa.guardianslegalsolutions.com`** (VPS IP: `187.127.18
 
 ## 2. One-Command Deployment on VPS (`187.127.188.22`)
 
-SSH into your VPS (`ssh root@187.127.188.22`) and run:
-
 ```bash
 git clone https://github.com/naitik185700/la-vida-casa.git
 cd la-vida-casa
@@ -19,17 +17,22 @@ chmod +x deploy/scripts/*.sh
 sudo ./deploy/scripts/vps-setup.sh
 ```
 
-During setup:
-1. Accept `yashveerog@lavidacasa.in` (or enter email) and enter your desired Owner password.
-2. Accept `lavidacasa.guardianslegalsolutions.com` as the cafe domain.
-3. Choose `Y` when asked to enable free Let's Encrypt HTTPS immediately.
+- **Standalone VPS (port 80 free):** Automatically binds `80`/`443` and runs Let's Encrypt Certbot.
+- **Co-hosted VPS (port 80 already used by another site):** Automatically binds La Vida Casa cleanly on `127.0.0.1:8085` (zero port conflicts!) and configures host Nginx `/etc/nginx/sites-available/lavidacasa.conf` + Certbot SSL for `lavidacasa.guardianslegalsolutions.com`.
 
-Once finished, open **`https://lavidacasa.guardianslegalsolutions.com`**!
+## 3. Quick Fix If Port 80 Is Already In Use
 
-## 3. Manual HTTPS Activation (If Skipped During Setup)
+If `docker compose` reports `failed to bind host port 0.0.0.0:80/tcp: address already in use`:
 
 ```bash
-sudo ./deploy/scripts/enable-ssl.sh lavidacasa.guardianslegalsolutions.com yashveerog@lavidacasa.in
+git pull origin main
+echo "NGINX_HTTP_BIND=127.0.0.1:8085" >> .env
+echo "NGINX_HTTPS_BIND=127.0.0.1:8443" >> .env
+docker compose -f docker-compose.prod.yml up -d
+cp deploy/nginx/host-vhost-lavidacasa.conf /etc/nginx/sites-available/lavidacasa.conf
+ln -sf /etc/nginx/sites-available/lavidacasa.conf /etc/nginx/sites-enabled/lavidacasa.conf
+nginx -t && systemctl reload nginx
+certbot --nginx -d lavidacasa.guardianslegalsolutions.com
 ```
 
 ## 4. Database Backup & Restore
