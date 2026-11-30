@@ -10,7 +10,7 @@ RUN npm install --workspace=apps/api --no-audit --no-fund
 
 COPY apps/api ./apps/api
 COPY assets ./assets
-RUN npx --workspace=apps/api prisma generate
+RUN ./node_modules/.bin/prisma generate --schema=apps/api/prisma/schema.prisma
 RUN npm run build --workspace=apps/api
 
 FROM node:22-alpine
@@ -30,4 +30,4 @@ EXPOSE 4000
 HEALTHCHECK --interval=15s --timeout=5s --retries=5 --start-period=25s \
   CMD wget -qO- http://127.0.0.1:4000/api/v1/health || exit 1
 
-CMD ["sh", "-c", "npx --workspace=apps/api prisma migrate deploy && node apps/api/dist/prisma/seed.js && node apps/api/dist/src/main"]
+CMD ["sh", "-c", "./node_modules/.bin/prisma migrate deploy --schema=apps/api/prisma/schema.prisma && node apps/api/dist/prisma/seed.js && node apps/api/dist/src/main"]
