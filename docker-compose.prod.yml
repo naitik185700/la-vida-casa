@@ -1,0 +1,77 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: lavidacasa-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: lavidacasa
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: lavidacasa
+      TZ: Asia/Kolkata
+    volumes:
+      - lavidacasa_pgdata:/var/lib/postgresql/data
+      - ./backups:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lavidacasa -d lavidacasa"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: lavidacasa-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://lavidacasa:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/lavidacasa?schema=public
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?Set JWT_REFRESH_SECRET in .env}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-12h}
+      JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-7d}
+      API_PORT: 4000
+      CORS_ORIGIN: ${CORS_ORIGIN:-*}
+      SEED_OWNER_EMAIL: ${SEED_OWNER_EMAIL:-owner@lavidacasa.in}
+      SEED_OWNER_PASSWORD: ${SEED_OWNER_PASSWORD:-LaVidaOwner@2026}
+      SEED_CASHIER_EMAIL: ${SEED_CASHIER_EMAIL:-cashier@lavidacasa.in}
+      SEED_CASHIER_PASSWORD: ${SEED_CASHIER_PASSWORD:-LaVidaCashier@2026}
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: /api/v1
+        INTERNAL_API_URL: http://api:4000/api/v1
+    container_name: lavidacasa-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      INTERNAL_API_URL: http://api:4000/api/v1
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: lavidacasa-nginx
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./deploy/certbot/www:/var/www/certbot:ro
+      - ./deploy/certbot/conf:/etc/letsencrypt:ro
+
+volumes:
+  lavidacasa_pgdata:

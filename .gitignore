@@ -11,5 +11,10 @@ coverage/
 *.tsbuildinfo
 .DS_Store
 backups/*.sql
+backups/*.sql.gz
 backups/*.dump
 !backups/.gitkeep
+deploy/certbot/www/*
+!deploy/certbot/www/.gitkeep
+deploy/certbot/conf/*
+!deploy/certbot/conf/.gitkeep

@@ -28,10 +28,21 @@ Production-ready single-cafe management, POS billing, thermal/A4 invoicing, Kitc
 
 ## Default Seeded Accounts
 
-- **Owner / Admin**: `owner@lavidacasa.in` / `LaVidaOwner@2026`
-- **Cashier / Staff**: `cashier@lavidacasa.in` / `LaVidaCashier@2026`
+- **Owner / Admin**: configured via `SEED_OWNER_EMAIL` / `SEED_OWNER_PASSWORD` in `.env`
+- **Cashier / Staff**: configured via `SEED_CASHIER_EMAIL` / `SEED_CASHIER_PASSWORD` in `.env`
 
-> Change these passwords in Staff Management or via `.env` before production use.
+> Always set strong unique credentials in `.env` before production deployment.
+
+## VPS Production Deployment (Docker + Nginx + SSL)
+
+See [deploy/VPS_DEPLOYMENT.md](deploy/VPS_DEPLOYMENT.md) for the complete Linux VPS deployment guide, or run:
+
+```bash
+git clone https://github.com/naitik185700/la-vida-casa.git
+cd la-vida-casa
+chmod +x deploy/scripts/*.sh
+sudo ./deploy/scripts/vps-setup.sh
+```
 
 ## Verification & Mandatory Acceptance Test
 
