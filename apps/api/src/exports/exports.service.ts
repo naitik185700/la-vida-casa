@@ -268,6 +268,7 @@ export class ExportsService {
           startDate: range.start,
           endDate: range.end,
           paymentMethod: params.paymentMethod,
+          excludeDrafts: true,
           limit: 100,
           page: 1,
         });

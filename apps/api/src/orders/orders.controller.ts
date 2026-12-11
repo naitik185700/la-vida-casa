@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -61,12 +62,42 @@ class CreateOrderDto {
   @IsOptional() @IsString() discountReason?: string | null;
   @IsOptional() @IsString() discountCode?: string | null;
   @IsOptional() @IsString() idempotencyKey?: string | null;
+  @IsOptional() @IsBoolean() isDraft?: boolean;
 
   @IsArray()
   @ValidateNested({ each: true })
   @Type(() => OrderItemDto)
   items!: OrderItemDto[];
 
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PaymentEntryDto)
+  payments?: PaymentEntryDto[];
+
+  @IsOptional() @IsBoolean() completeImmediately?: boolean;
+}
+
+class UpdateDraftDto {
+  @IsOptional() @IsEnum(OrderType) orderType?: OrderType;
+  @IsOptional() @IsString() tableNumber?: string | null;
+  @IsOptional() @IsString() customerId?: string | null;
+  @IsOptional() @IsString() customerName?: string | null;
+  @IsOptional() @IsString() customerPhone?: string | null;
+  @IsOptional() @IsString() notes?: string | null;
+  @IsOptional() @IsEnum(DiscountType) discountType?: DiscountType | null;
+  @IsOptional() @IsNumber() @Min(0) discountValue?: number | null;
+  @IsOptional() @IsString() discountReason?: string | null;
+  @IsOptional() @IsString() discountCode?: string | null;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => OrderItemDto)
+  items?: OrderItemDto[];
+}
+
+class FinalizeDraftDto extends UpdateDraftDto {
   @IsOptional()
   @IsArray()
   @ValidateNested({ each: true })
@@ -126,6 +157,7 @@ export class OrdersController {
   async listOrders(
     @Query('search') search?: string,
     @Query('status') status?: OrderStatus,
+    @Query('excludeDrafts') excludeDrafts?: string,
     @Query('paymentStatus') paymentStatus?: PaymentStatus,
     @Query('paymentMethod') paymentMethod?: PaymentMethod,
     @Query('orderType') orderType?: OrderType,
@@ -149,6 +181,7 @@ export class OrdersController {
     return this.ordersService.listOrders({
       search,
       status,
+      excludeDrafts: excludeDrafts === 'true',
       paymentStatus,
       paymentMethod,
       orderType,
@@ -164,6 +197,32 @@ export class OrdersController {
   @RequirePermissions('orders.view')
   async getOrder(@Param('id') id: string) {
     return this.ordersService.getOrderById(id);
+  }
+
+  @Patch(':id/draft')
+  @RequirePermissions('pos.use')
+  async updateDraft(
+    @Param('id') id: string,
+    @Body() dto: UpdateDraftDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.ordersService.updateDraft(id, dto, user.id);
+  }
+
+  @Post(':id/finalize')
+  @RequirePermissions('pos.use')
+  async finalizeDraft(
+    @Param('id') id: string,
+    @Body() dto: FinalizeDraftDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.ordersService.finalizeDraft(id, dto, user.id);
+  }
+
+  @Delete(':id/draft')
+  @RequirePermissions('pos.use')
+  async deleteDraft(@Param('id') id: string, @CurrentUser() user: AuthenticatedUser) {
+    return this.ordersService.deleteDraft(id, user.id);
   }
 
   @Post(':id/payments')

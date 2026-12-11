@@ -4,10 +4,13 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   CreditCard,
+  FileEdit,
+  FolderOpen,
   Minus,
   Plus,
   Receipt,
   RefreshCw,
+  Save,
   Search,
   ShoppingCart,
   Smartphone,
@@ -113,6 +116,14 @@ export default function PosPage() {
   // Offline queue count
   const [offlineCount, setOfflineCount] = useState(0);
 
+  // Draft Orders state
+  const [activeDraftId, setActiveDraftId] = useState<string | null>(null);
+  const [activeDraftNumber, setActiveDraftNumber] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<any[]>([]);
+  const [draftsOpen, setDraftsOpen] = useState(false);
+  const [loadingDrafts, setLoadingDrafts] = useState(false);
+  const [draftSearch, setDraftSearch] = useState('');
+
   const loadData = useCallback(async () => {
     setLoadingMenu(true);
     try {
@@ -129,13 +140,70 @@ export default function PosPage() {
     }
   }, []);
 
+  const loadDrafts = useCallback(async () => {
+    setLoadingDrafts(true);
+    try {
+      const res = await apiFetch('/orders?status=DRAFT&limit=50');
+      setDrafts(res.items || []);
+    } catch {
+      // ignore if offline
+    } finally {
+      setLoadingDrafts(false);
+    }
+  }, []);
+
+  const populateCartFromDraft = useCallback((draft: any) => {
+    setActiveDraftId(draft.id);
+    setActiveDraftNumber(draft.orderNumber);
+    setOrderType(draft.orderType || 'DINE_IN');
+    setTableNumber(draft.tableNumber || '');
+    setCustomerName(draft.customerName || draft.customer?.name || '');
+    setCustomerPhone(draft.customerPhone || draft.customer?.phone || '');
+    setOrderNotes(draft.notes || '');
+    setDiscountType(draft.discountType || 'NONE');
+    setDiscountValue(
+      draft.discountValue !== null && draft.discountValue !== undefined
+        ? String(draft.discountValue)
+        : '',
+    );
+    setDiscountReason(draft.discountReason || '');
+    setCart(
+      (draft.items || []).map((item: any) => ({
+        key: `${item.productId}__${item.variantId || 'BASE'}`,
+        productId: item.productId,
+        productName: item.productName,
+        variantId: item.variantId || null,
+        variantName: item.variantName || null,
+        unitPrice: Number(item.unitPrice),
+        quantity: item.quantity,
+        instructions: item.instructions || '',
+      })),
+    );
+    setDraftsOpen(false);
+    toast.success(`Resumed draft ${draft.orderNumber}`);
+  }, []);
+
   useEffect(() => {
     loadData();
+    loadDrafts();
     if (typeof window !== 'undefined') {
       const q = JSON.parse(window.localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
       setOfflineCount(q.length);
+
+      const draftIdParam = new URLSearchParams(window.location.search).get('draftId');
+      if (draftIdParam) {
+        apiFetch(`/orders/${draftIdParam}`)
+          .then((ord) => {
+            if (ord && ord.status === 'DRAFT') {
+              populateCartFromDraft(ord);
+            } else if (ord) {
+              toast.info(`Order ${ord.orderNumber} is already ${ord.status}`);
+            }
+          })
+          .catch((err) => toast.error(err.message || 'Could not load draft'));
+      }
     }
-  }, [loadData]);
+  }, [loadData, loadDrafts, populateCartFromDraft]);
 
   const syncOfflineOrders = useCallback(async () => {
     if (typeof window === 'undefined' || !navigator.onLine) return;
@@ -238,6 +306,11 @@ export default function PosPage() {
     setDiscountValue('');
     setDiscountReason('');
     setSingleReference('');
+    setActiveDraftId(null);
+    setActiveDraftNumber(null);
+    if (typeof window !== 'undefined' && window.location.search.includes('draftId=')) {
+      window.history.replaceState({}, '', '/pos');
+    }
   };
 
   // Live financial preview (matches backend decimal.util exactly!)
@@ -342,6 +415,79 @@ export default function PosPage() {
     };
   };
 
+  const canSaveDraft =
+    cart.length > 0 ||
+    Boolean(customerName.trim()) ||
+    Boolean(customerPhone.trim()) ||
+    Boolean(orderNotes.trim()) ||
+    Boolean(tableNumber.trim());
+
+  const handleSaveDraft = async () => {
+    if (!canSaveDraft || submittingOrder) {
+      toast.error('Add items, customer info, or notes before saving a draft');
+      return;
+    }
+    setSubmittingOrder(true);
+    try {
+      const dVal = Number(discountValue || 0);
+      const draftBody = {
+        orderType,
+        tableNumber: tableNumber || null,
+        customerName: customerName || null,
+        customerPhone: customerPhone || null,
+        notes: orderNotes || null,
+        discountType: discountType === 'NONE' || dVal <= 0 ? null : discountType,
+        discountValue: discountType === 'NONE' || dVal <= 0 ? null : dVal,
+        discountReason: discountReason || null,
+        items: cart.map((c) => ({
+          productId: c.productId,
+          variantId: c.variantId,
+          quantity: c.quantity,
+          instructions: c.instructions || null,
+        })),
+      };
+
+      const saved = activeDraftId
+        ? await apiFetch(`/orders/${activeDraftId}/draft`, {
+            method: 'PATCH',
+            body: JSON.stringify(draftBody),
+          })
+        : await apiFetch('/orders', {
+            method: 'POST',
+            body: JSON.stringify({
+              ...draftBody,
+              isDraft: true,
+              idempotencyKey: `lvc-draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+            }),
+          });
+
+      toast.success(
+        activeDraftId
+          ? `Draft ${saved.orderNumber} updated`
+          : `Order saved as Draft (${saved.orderNumber})`,
+      );
+      resetCart();
+      loadDrafts();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to save draft');
+    } finally {
+      setSubmittingOrder(false);
+    }
+  };
+
+  const handleDiscardDraft = async (draftId: string, orderNumber?: string) => {
+    try {
+      await apiFetch(`/orders/${draftId}/draft`, { method: 'DELETE' });
+      toast.success(`Discarded draft ${orderNumber || ''}`.trim());
+      if (activeDraftId === draftId) {
+        resetCart();
+      }
+      loadDrafts();
+    } catch (err: any) {
+      toast.error(err.message || 'Failed to discard draft');
+    }
+  };
+
   const handleCheckout = async (payNow: boolean) => {
     if (cart.length === 0 || submittingOrder) return;
 
@@ -362,7 +508,7 @@ export default function PosPage() {
     const payload = buildOrderPayload(payNow);
     setSubmittingOrder(true);
     try {
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (typeof navigator !== 'undefined' && !navigator.onLine && !activeDraftId) {
         const existing = JSON.parse(window.localStorage.getItem(OFFLINE_QUEUE_KEY) || '[]');
         existing.push(payload);
         window.localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(existing));
@@ -373,10 +519,27 @@ export default function PosPage() {
         return;
       }
 
-      const order = await apiFetch('/orders', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      });
+      const order = activeDraftId
+        ? await apiFetch(`/orders/${activeDraftId}/finalize`, {
+            method: 'POST',
+            body: JSON.stringify({
+              orderType: payload.orderType,
+              tableNumber: payload.tableNumber,
+              customerName: payload.customerName,
+              customerPhone: payload.customerPhone,
+              notes: payload.notes,
+              discountType: payload.discountType,
+              discountValue: payload.discountValue,
+              discountReason: payload.discountReason,
+              items: payload.items,
+              payments: payload.payments,
+              completeImmediately: payload.completeImmediately,
+            }),
+          })
+        : await apiFetch('/orders', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
 
       toast.success(
         payNow
@@ -385,6 +548,7 @@ export default function PosPage() {
       );
       setPayModalOpen(false);
       resetCart();
+      loadDrafts();
       if (order.invoice?.id) {
         setReceiptInvoiceId(order.invoice.id);
         setReceiptOpen(true);
@@ -402,13 +566,24 @@ export default function PosPage() {
       title="POS Billing Counter"
       subtitle="Fast touch-friendly ordering, billing, split payments & thermal receipts"
       headerActions={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {offlineCount > 0 && (
             <Button size="sm" variant="pink" onClick={syncOfflineOrders}>
               <RefreshCw className="h-3.5 w-3.5" />
               Sync {offlineCount} Queued
             </Button>
           )}
+          <Button
+            size="sm"
+            variant="pink"
+            onClick={() => {
+              loadDrafts();
+              setDraftsOpen(true);
+            }}
+          >
+            <FolderOpen className="h-3.5 w-3.5" />
+            Saved Drafts ({drafts.length})
+          </Button>
           <Button size="sm" variant="outline" onClick={resetCart}>
             New Order
           </Button>
@@ -580,6 +755,24 @@ export default function PosPage() {
             </div>
 
             <div className="space-y-4 p-4">
+              {activeDraftId && (
+                <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#E9A0A0] bg-[#E9A0A0]/20 px-3 py-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <Badge variant="pink">Draft</Badge>
+                    <span className="font-bold text-[#68101D]">
+                      Editing {activeDraftNumber}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={resetCart}
+                    className="font-semibold text-[#8E1425] underline"
+                  >
+                    Exit Draft
+                  </button>
+                </div>
+              )}
+
               {/* Order Type & Table */}
               <div className="grid grid-cols-3 gap-2">
                 {(
@@ -627,6 +820,13 @@ export default function PosPage() {
                   className="h-9 text-xs"
                 />
               </div>
+
+              <Input
+                value={orderNotes}
+                onChange={(e) => setOrderNotes(e.target.value)}
+                placeholder="Order notes (e.g., packing request, allergy, table instruction)"
+                className="h-9 text-xs"
+              />
 
               {/* Cart Items */}
               <div className="max-h-[300px] space-y-2.5 overflow-y-auto pr-1">
@@ -773,25 +973,35 @@ export default function PosPage() {
               </div>
 
               {/* Action Buttons */}
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <Button
-                  variant="outline"
-                  disabled={cart.length === 0 || submittingOrder}
-                  onClick={() => {
-                    setCheckoutKey(`lvc-kot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
-                    handleCheckout(false);
-                  }}
-                >
-                  Save to Kitchen
-                </Button>
+              <div className="space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <Button
+                    variant="pink"
+                    disabled={!canSaveDraft || submittingOrder}
+                    onClick={handleSaveDraft}
+                  >
+                    <Save className="h-4 w-4" />
+                    {activeDraftId ? 'Update Draft' : 'Save as Draft'}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    disabled={cart.length === 0 || submittingOrder}
+                    onClick={() => {
+                      setCheckoutKey(`lvc-kot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+                      handleCheckout(false);
+                    }}
+                  >
+                    Save to Kitchen
+                  </Button>
+                </div>
                 <Button
                   size="lg"
                   disabled={cart.length === 0 || submittingOrder}
                   onClick={openPaymentModal}
-                  className="sm:col-span-1"
+                  className="w-full"
                 >
                   <Receipt className="h-4 w-4" />
-                  Bill &amp; Pay {cart.length > 0 ? formatINR(totals.total) : ''}
+                  Bill &amp; Complete Order {cart.length > 0 ? formatINR(totals.total) : ''}
                 </Button>
               </div>
             </div>
@@ -996,6 +1206,114 @@ export default function PosPage() {
                 ? 'Processing & Generating Invoice...'
                 : `Confirm Payment (${formatINRExact(totals.total)})`}
             </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* Saved Drafts Dialog */}
+      <Dialog open={draftsOpen} onOpenChange={setDraftsOpen}>
+        <DialogContent className="max-w-2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <FileEdit className="h-5 w-5" />
+              Saved Draft Orders ({drafts.length})
+            </DialogTitle>
+            <p className="text-xs text-[#603C2D]">
+              Resume a draft to edit items, update notes, or complete billing. Drafts do not affect sales reports or kitchen tickets.
+            </p>
+          </DialogHeader>
+
+          <div className="space-y-3">
+            <div className="relative">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-[#603C2D]/60" />
+              <Input
+                value={draftSearch}
+                onChange={(e) => setDraftSearch(e.target.value)}
+                placeholder="Search draft by order #, customer name, phone, table, or item..."
+                className="bg-white pl-9 text-xs"
+              />
+            </div>
+
+            {loadingDrafts ? (
+              <p className="py-8 text-center text-sm text-[#603C2D]">Loading drafts...</p>
+            ) : drafts.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-[#DFC9B4] bg-white py-10 text-center">
+                <p className="text-sm font-semibold text-[#603C2D]">No saved drafts</p>
+                <p className="mt-1 text-xs text-[#603C2D]/70">
+                  Use &ldquo;Save as Draft&rdquo; in the POS cart whenever an order is not yet ready to complete.
+                </p>
+              </div>
+            ) : (
+              <div className="max-h-[55vh] space-y-2.5 overflow-y-auto pr-1">
+                {drafts
+                  .filter((d) => {
+                    const q = draftSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    const guest = `${d.customerName || ''} ${d.customerPhone || ''} ${d.customer?.name || ''} ${d.tableNumber || ''} ${d.notes || ''}`.toLowerCase();
+                    const itemsStr = (d.items || []).map((i: any) => i.productName).join(' ').toLowerCase();
+                    return (
+                      d.orderNumber.toLowerCase().includes(q) ||
+                      guest.includes(q) ||
+                      itemsStr.includes(q)
+                    );
+                  })
+                  .map((d) => {
+                    const guestName = d.customerName || d.customer?.name;
+                    const guestPhone = d.customerPhone || d.customer?.phone;
+                    const qtyCount = (d.items || []).reduce((s: number, i: any) => s + i.quantity, 0);
+                    return (
+                      <div
+                        key={d.id}
+                        className="flex flex-col justify-between gap-3 rounded-2xl border border-[#EAD7C3] bg-white p-4 sm:flex-row sm:items-center"
+                      >
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Badge variant="pink">Draft</Badge>
+                            <span className="font-bold text-[#8E1425]">{d.orderNumber}</span>
+                            <span className="text-xs text-[#603C2D]">
+                              {d.orderType.replace('_', ' ')}
+                              {d.tableNumber ? ` • Table ${d.tableNumber}` : ''}
+                            </span>
+                          </div>
+                          {(guestName || guestPhone) && (
+                            <p className="text-xs font-semibold text-[#3E2419]">
+                              Customer: {guestName || 'Guest'}
+                              {guestPhone ? ` (${guestPhone})` : ''}
+                            </p>
+                          )}
+                          <p className="truncate text-xs text-[#603C2D]/85">
+                            {qtyCount > 0
+                              ? (d.items || [])
+                                  .map((i: any) => `${i.quantity}× ${i.productName}`)
+                                  .join(', ')
+                              : 'No items yet'}
+                          </p>
+                          {d.notes && (
+                            <p className="text-[11px] italic text-[#603C2D]/75">Note: {d.notes}</p>
+                          )}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="mr-1 font-display text-base font-bold text-[#8E1425] tabular-nums">
+                            {formatINRExact(d.totalAmount)}
+                          </span>
+                          <Button size="sm" onClick={() => populateCartFromDraft(d)}>
+                            Resume
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => handleDiscardDraft(d.id, d.orderNumber)}
+                            title="Discard Draft"
+                          >
+                            <Trash2 className="h-4 w-4 text-red-600" />
+                          </Button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
           </div>
         </DialogContent>
       </Dialog>

@@ -19,6 +19,7 @@ enum OrderType {
 }
 
 enum OrderStatus {
+  DRAFT
   NEW
   CONFIRMED
   PREPARING
@@ -268,6 +269,8 @@ model Order {
   cashier           User           @relation("OrderCashier", fields: [cashierId], references: [id])
   customerId        String?
   customer          Customer?      @relation(fields: [customerId], references: [id])
+  customerName      String?
+  customerPhone     String?
   shiftId           String?
   shift             Shift?         @relation(fields: [shiftId], references: [id])
   discountId        String?

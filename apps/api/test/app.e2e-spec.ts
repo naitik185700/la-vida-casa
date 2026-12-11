@@ -111,6 +111,7 @@ describe('La Vida Casa POS - End-to-End & Mandatory Acceptance Suite', () => {
       where: { id: cappuccinoProductId },
       data: { basePrice: '109.00', costPrice: null },
     });
+    await prisma.customer.deleteMany({ where: { phone: '9876500001' } });
     await prisma.businessSettings.update({
       where: { id: 'default' },
       data: { gstEnabled: true, gstRate: '5.00', taxMode: 'INCLUSIVE', nextInvoiceSeq: 1, nextOrderSeq: 1 },
@@ -446,5 +447,148 @@ describe('La Vida Casa POS - End-to-End & Mandatory Acceptance Suite', () => {
     expect(csvRes.text).toContain('LA VIDA CASA');
     expect(csvRes.text).toContain('Cappuccino');
     expect(csvRes.text).toContain('Classic Aloo');
+  });
+
+  it('saves, isolates, edits, resumes, discards and finalizes Draft Orders without triggering completion actions', async () => {
+    // Restore Cappuccino to ₹109 after previous historical price test
+    await request(app.getHttpServer())
+      .patch(`/api/v1/menu/products/${cappuccinoProductId}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ basePrice: 109 })
+      .expect(200);
+
+    const beforeReport = await request(app.getHttpServer())
+      .get('/api/v1/analytics/daily-report')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+
+    // 1. Save an incomplete order as Draft with customer info, table, notes, discount and items
+    const draftRes = await request(app.getHttpServer())
+      .post('/api/v1/orders')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        isDraft: true,
+        orderType: 'DINE_IN',
+        tableNumber: 'T7',
+        customerName: 'Aarav',
+        customerPhone: '9876500001',
+        notes: 'Waiting for friend to order waffles',
+        discountType: 'FIXED',
+        discountValue: 18,
+        discountReason: 'Loyalty',
+        items: [
+          { productId: cappuccinoProductId, quantity: 2, instructions: 'Extra foam' },
+        ],
+      })
+      .expect(201);
+
+    const draft = draftRes.body;
+    createdOrderIds.push(draft.id);
+
+    expect(draft.status).toBe('DRAFT');
+    expect(draft.completedAt).toBeNull();
+    expect(draft.invoice).toBeNull();
+    expect(draft.kitchenTicket).toBeNull();
+    expect(draft.inventoryDeducted).toBe(false);
+    expect(draft.paidAmount).toBe(0);
+    expect(draft.customerName).toBe('Aarav');
+    expect(draft.customerPhone).toBe('9876500001');
+    expect(draft.notes).toBe('Waiting for friend to order waffles');
+    expect(draft.subtotalAmount).toBe(218);
+    expect(draft.discountAmount).toBe(18);
+    expect(draft.totalAmount).toBe(200);
+    expect(draft.items[0].instructions).toBe('Extra foam');
+
+    // 2. Draft must remain separate from completed orders, kitchen queue, and daily analytics
+    const kitchenRes = await request(app.getHttpServer())
+      .get('/api/v1/kitchen/tickets?includeCompleted=true')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(200);
+    expect(kitchenRes.body.some((t: any) => t.orderId === draft.id)).toBe(false);
+
+    const afterDraftReport = await request(app.getHttpServer())
+      .get('/api/v1/analytics/daily-report')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    expect(afterDraftReport.body.summary.totalOrders).toBe(beforeReport.body.summary.totalOrders);
+    expect(afterDraftReport.body.summary.completedOrders).toBe(beforeReport.body.summary.completedOrders);
+
+    const nonDraftOrders = await request(app.getHttpServer())
+      .get('/api/v1/orders?excludeDrafts=true')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(200);
+    expect(nonDraftOrders.body.items.some((o: any) => o.id === draft.id)).toBe(false);
+    expect(nonDraftOrders.body.draftCount).toBeGreaterThanOrEqual(1);
+
+    const draftList = await request(app.getHttpServer())
+      .get('/api/v1/orders?status=DRAFT')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(200);
+    expect(draftList.body.items.some((o: any) => o.id === draft.id)).toBe(true);
+
+    // 3. Cannot record payment directly on an unfinalized draft
+    await request(app.getHttpServer())
+      .post(`/api/v1/orders/${draft.id}/payments`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({ payments: [{ method: 'CASH', amount: 200 }] })
+      .expect(400);
+
+    // 4. Edit/update draft in place (add Classic Aloo ₹89, update notes)
+    const updatedDraft = await request(app.getHttpServer())
+      .patch(`/api/v1/orders/${draft.id}/draft`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        notes: 'Friend arrived, ready to bill soon',
+        items: [
+          { productId: cappuccinoProductId, quantity: 2, instructions: 'Extra foam' },
+          { productId: classicAlooProductId, quantity: 1 },
+        ],
+      })
+      .expect(200);
+
+    expect(updatedDraft.body.status).toBe('DRAFT');
+    expect(updatedDraft.body.subtotalAmount).toBe(307);
+    expect(updatedDraft.body.discountAmount).toBe(18);
+    expect(updatedDraft.body.totalAmount).toBe(289);
+    expect(updatedDraft.body.notes).toBe('Friend arrived, ready to bill soon');
+
+    // 5. Finalize draft into a completed order with payment
+    const finalized = await request(app.getHttpServer())
+      .post(`/api/v1/orders/${draft.id}/finalize`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        payments: [{ method: 'UPI', amount: 289, idempotencyKey: 'draft-finalize-upi-1' }],
+        completeImmediately: true,
+      })
+      .expect(201);
+
+    expect(finalized.body.status).toBe('COMPLETED');
+    expect(finalized.body.paymentStatus).toBe('PAID');
+    expect(finalized.body.invoice).toBeTruthy();
+    expect(finalized.body.kitchenTicket).toBeTruthy();
+
+    // Cannot delete a finalized order via draft endpoint
+    await request(app.getHttpServer())
+      .delete(`/api/v1/orders/${draft.id}/draft`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(400);
+
+    // 6. Save and discard an unsubmitted draft cleanly
+    const tempDraft = await request(app.getHttpServer())
+      .post('/api/v1/orders')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        isDraft: true,
+        customerName: 'Walk-in Draft',
+        notes: 'Customer stepped outside',
+        items: [],
+      })
+      .expect(201);
+    expect(tempDraft.body.status).toBe('DRAFT');
+
+    await request(app.getHttpServer())
+      .delete(`/api/v1/orders/${tempDraft.body.id}/draft`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(200);
   });
 });

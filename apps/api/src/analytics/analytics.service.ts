@@ -31,6 +31,7 @@ export class AnalyticsService {
     const orders = await this.prisma.order.findMany({
       where: {
         createdAt: { gte: start, lte: end },
+        status: { not: OrderStatus.DRAFT },
         ...(filters?.paymentMethod
           ? { payments: { some: { method: filters.paymentMethod, status: 'CAPTURED' } } }
           : {}),

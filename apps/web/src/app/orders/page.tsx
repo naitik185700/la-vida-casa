@@ -1,13 +1,16 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Ban,
   Eye,
+  FileEdit,
   Printer,
   RefreshCw,
   RotateCcw,
   Search,
+  Trash2,
   Wallet,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -22,6 +25,7 @@ import { useAuth } from '@/lib/auth-context';
 import { formatINRExact, formatISTDateTime } from '@/lib/utils';
 
 const STATUS_VARIANT: Record<string, any> = {
+  DRAFT: 'pink',
   NEW: 'warning',
   CONFIRMED: 'pink',
   PREPARING: 'warning',
@@ -31,9 +35,23 @@ const STATUS_VARIANT: Record<string, any> = {
   REFUNDED: 'danger',
 };
 
+const STATUS_LABEL: Record<string, string> = {
+  DRAFT: 'Draft',
+  NEW: 'New',
+  CONFIRMED: 'Confirmed',
+  PREPARING: 'Preparing',
+  READY: 'Ready',
+  COMPLETED: 'Completed',
+  CANCELLED: 'Cancelled',
+  REFUNDED: 'Refunded',
+};
+
 export default function OrdersPage() {
+  const router = useRouter();
   const { hasPermission } = useAuth();
   const [orders, setOrders] = useState<any[]>([]);
+  const [draftCount, setDraftCount] = useState(0);
+  const [viewTab, setViewTab] = useState<'orders' | 'drafts' | 'completed'>('orders');
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
@@ -60,19 +78,41 @@ export default function OrdersPage() {
     try {
       const qs = new URLSearchParams();
       if (search.trim()) qs.set('search', search.trim());
-      if (statusFilter) qs.set('status', statusFilter);
+      if (viewTab === 'drafts') {
+        qs.set('status', 'DRAFT');
+      } else if (viewTab === 'completed') {
+        qs.set('status', 'COMPLETED');
+      } else {
+        if (statusFilter) {
+          qs.set('status', statusFilter);
+        } else {
+          qs.set('excludeDrafts', 'true');
+        }
+      }
       if (methodFilter) qs.set('paymentMethod', methodFilter);
       if (startDate) qs.set('startDate', startDate);
       if (endDate) qs.set('endDate', endDate);
       qs.set('limit', '50');
       const res = await apiFetch(`/orders?${qs.toString()}`);
       setOrders(res.items || []);
+      setDraftCount(res.draftCount ?? 0);
     } catch (err: any) {
       toast.error(err.message || 'Failed to load orders');
     } finally {
       setLoading(false);
     }
-  }, [search, statusFilter, methodFilter, startDate, endDate]);
+  }, [search, viewTab, statusFilter, methodFilter, startDate, endDate]);
+
+  const handleDiscardDraft = async (orderId: string, orderNumber: string) => {
+    try {
+      await apiFetch(`/orders/${orderId}/draft`, { method: 'DELETE' });
+      toast.success(`Discarded draft ${orderNumber}`);
+      if (selectedOrder?.id === orderId) setSelectedOrder(null);
+      loadOrders();
+    } catch (err: any) {
+      toast.error(err.message);
+    }
+  };
 
   useEffect(() => {
     loadOrders();
@@ -171,6 +211,53 @@ export default function OrdersPage() {
         </Button>
       }
     >
+      {/* View Tabs (Keep Drafts clearly separate from Completed Orders) */}
+      <div className="mb-4 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            setViewTab('orders');
+            if (statusFilter === 'DRAFT') setStatusFilter('');
+          }}
+          className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
+            viewTab === 'orders'
+              ? 'bg-[#8E1425] text-white shadow-card'
+              : 'border border-[#DFC9B4] bg-white text-[#603C2D] hover:bg-[#F5E7D4]'
+          }`}
+        >
+          All Active &amp; Closed Orders
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setViewTab('drafts');
+            setStatusFilter('');
+          }}
+          className={`flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+            viewTab === 'drafts'
+              ? 'bg-[#8E1425] text-white shadow-card'
+              : 'border border-[#E9A0A0] bg-[#E9A0A0]/25 text-[#68101D] hover:bg-[#E9A0A0]/40'
+          }`}
+        >
+          <FileEdit className="h-3.5 w-3.5" />
+          Drafts ({draftCount})
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setViewTab('completed');
+            setStatusFilter('');
+          }}
+          className={`rounded-xl px-4 py-2 text-xs font-bold transition ${
+            viewTab === 'completed'
+              ? 'bg-[#8E1425] text-white shadow-card'
+              : 'border border-[#DFC9B4] bg-white text-[#603C2D] hover:bg-[#F5E7D4]'
+          }`}
+        >
+          Completed Orders
+        </button>
+      </div>
+
       {/* Filters */}
       <Card className="mb-5 p-4">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -179,16 +266,17 @@ export default function OrdersPage() {
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search order #, invoice #, item..."
+              placeholder="Search order #, guest, table, item..."
               className="pl-9"
             />
           </div>
           <select
-            value={statusFilter}
+            value={viewTab === 'drafts' ? 'DRAFT' : viewTab === 'completed' ? 'COMPLETED' : statusFilter}
+            disabled={viewTab !== 'orders'}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="h-10 rounded-xl border border-[#DFC9B4] bg-white px-3 text-sm text-[#3E2419]"
+            className="h-10 rounded-xl border border-[#DFC9B4] bg-white px-3 text-sm text-[#3E2419] disabled:opacity-60"
           >
-            <option value="">All Statuses</option>
+            <option value="">All Non-Draft Statuses</option>
             <option value="NEW">New</option>
             <option value="CONFIRMED">Confirmed</option>
             <option value="PREPARING">Preparing</option>
@@ -252,7 +340,9 @@ export default function OrdersPage() {
                       <td className="px-4 py-3">
                         <div className="font-bold text-[#8E1425]">{ord.orderNumber}</div>
                         <div className="text-xs text-[#603C2D]/75">
-                          {ord.invoice?.invoiceNumber || 'Pending Bill'}
+                          {ord.status === 'DRAFT'
+                            ? ord.customerName || ord.customer?.name || 'Saved Draft'
+                            : ord.invoice?.invoiceNumber || 'Pending Bill'}
                         </div>
                       </td>
                       <td className="px-4 py-3 text-xs text-[#603C2D]">
@@ -260,29 +350,52 @@ export default function OrdersPage() {
                       </td>
                       <td className="px-4 py-3 text-xs">
                         <div className="font-semibold">
-                          {ord.items?.[0]?.productName}
+                          {ord.items?.[0]?.productName || 'No items yet'}
                           {ord.items?.length > 1 ? ` +${ord.items.length - 1} more` : ''}
                         </div>
                         <div className="text-[#603C2D]/75">{qtySum} unit(s)</div>
                       </td>
                       <td className="px-4 py-3 text-xs font-medium">
                         {ord.orderType.replace('_', ' ')}
+                        {ord.tableNumber ? ` (${ord.tableNumber})` : ''}
                       </td>
                       <td className="px-4 py-3 text-right font-bold text-[#8E1425] tabular-nums">
                         {formatINRExact(ord.totalAmount)}
                       </td>
                       <td className="px-4 py-3 text-xs">
-                        <div className="font-semibold">{methods}</div>
+                        <div className="font-semibold">
+                          {ord.status === 'DRAFT' ? 'Not billed' : methods}
+                        </div>
                         <div className="text-[11px] text-[#603C2D]/75">{ord.paymentStatus}</div>
                       </td>
                       <td className="px-4 py-3">
                         <Badge variant={STATUS_VARIANT[ord.status] || 'default'}>
-                          {ord.status}
+                          {STATUS_LABEL[ord.status] || ord.status}
                         </Badge>
                       </td>
                       <td className="px-4 py-3 text-xs text-[#603C2D]">{ord.cashier?.name}</td>
                       <td className="px-4 py-3">
                         <div className="flex justify-end gap-1.5">
+                          {ord.status === 'DRAFT' && (
+                            <>
+                              <Button
+                                size="sm"
+                                onClick={() => router.push(`/pos?draftId=${ord.id}`)}
+                                title="Resume & Edit Draft in POS"
+                              >
+                                <FileEdit className="h-3.5 w-3.5" />
+                                Resume
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                onClick={() => handleDiscardDraft(ord.id, ord.orderNumber)}
+                                title="Discard Draft"
+                              >
+                                <Trash2 className="h-3.5 w-3.5 text-red-600" />
+                              </Button>
+                            </>
+                          )}
                           <Button
                             size="sm"
                             variant="outline"
@@ -301,7 +414,8 @@ export default function OrdersPage() {
                               <Printer className="h-3.5 w-3.5" />
                             </Button>
                           )}
-                          {ord.paymentStatus !== 'PAID' &&
+                          {ord.status !== 'DRAFT' &&
+                            ord.paymentStatus !== 'PAID' &&
                             ord.status !== 'CANCELLED' &&
                             ord.status !== 'REFUNDED' && (
                               <Button
@@ -316,6 +430,7 @@ export default function OrdersPage() {
                               </Button>
                             )}
                           {hasPermission('orders.cancel') &&
+                            ord.status !== 'DRAFT' &&
                             ord.paidAmount === 0 &&
                             ord.status !== 'CANCELLED' &&
                             ord.status !== 'REFUNDED' && (
@@ -368,11 +483,29 @@ export default function OrdersPage() {
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-white p-3">
                 <div className="flex items-center gap-2">
                   <Badge variant={STATUS_VARIANT[selectedOrder.status]}>
-                    {selectedOrder.status}
+                    {STATUS_LABEL[selectedOrder.status] || selectedOrder.status}
                   </Badge>
                   <Badge variant="beige">{selectedOrder.paymentStatus}</Badge>
                 </div>
-                {selectedOrder.status !== 'COMPLETED' &&
+                {selectedOrder.status === 'DRAFT' ? (
+                  <div className="flex gap-2">
+                    <Button
+                      size="sm"
+                      onClick={() => router.push(`/pos?draftId=${selectedOrder.id}`)}
+                    >
+                      <FileEdit className="h-3.5 w-3.5" />
+                      Resume in POS
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      onClick={() => handleDiscardDraft(selectedOrder.id, selectedOrder.orderNumber)}
+                    >
+                      Discard Draft
+                    </Button>
+                  </div>
+                ) : (
+                  selectedOrder.status !== 'COMPLETED' &&
                   selectedOrder.status !== 'CANCELLED' &&
                   selectedOrder.status !== 'REFUNDED' && (
                     <div className="flex flex-wrap gap-1.5">
@@ -387,8 +520,38 @@ export default function OrdersPage() {
                         </Button>
                       ))}
                     </div>
-                  )}
+                  )
+                )}
               </div>
+
+              {(selectedOrder.customerName ||
+                selectedOrder.customerPhone ||
+                selectedOrder.customer ||
+                selectedOrder.notes ||
+                selectedOrder.tableNumber) && (
+                <div className="rounded-2xl border border-[#DFC9B4] bg-white p-3 text-xs text-[#603C2D] space-y-1">
+                  {(selectedOrder.customerName || selectedOrder.customer?.name) && (
+                    <div>
+                      <span className="font-bold text-[#8E1425]">Customer:</span>{' '}
+                      {selectedOrder.customerName || selectedOrder.customer?.name}
+                      {(selectedOrder.customerPhone || selectedOrder.customer?.phone) &&
+                        ` (${selectedOrder.customerPhone || selectedOrder.customer?.phone})`}
+                    </div>
+                  )}
+                  {selectedOrder.tableNumber && (
+                    <div>
+                      <span className="font-bold text-[#8E1425]">Table:</span>{' '}
+                      {selectedOrder.tableNumber}
+                    </div>
+                  )}
+                  {selectedOrder.notes && (
+                    <div>
+                      <span className="font-bold text-[#8E1425]">Order Notes:</span>{' '}
+                      {selectedOrder.notes}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="rounded-2xl border border-[#DFC9B4] bg-white p-4">
                 <h4 className="mb-2 text-xs font-bold uppercase text-[#8E1425]">Order Items</h4>
