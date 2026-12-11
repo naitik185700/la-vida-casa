@@ -60,6 +60,21 @@
     background: #FFFFFF !important;
     color: #000000 !important;
   }
+  body:has(.print-receipt-root) > *:not([data-radix-portal]) {
+    display: none !important;
+  }
+  .print-receipt-dialog {
+    position: static !important;
+    transform: none !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #FFFFFF !important;
+    padding: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+  }
   .no-print {
     display: none !important;
   }

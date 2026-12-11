@@ -56,12 +56,27 @@ export function ReceiptModal({
 
   const order = data?.order;
   const settings = data?.settings;
+  const snapshot = data?.snapshotJson as Record<string, any> | undefined;
+  const billAddress =
+    settings?.address?.trim() ||
+    snapshot?.address?.trim() ||
+    '167, Pocket C, Sector 14, Hisar 125001';
+  const billCustomerName =
+    order?.customerName?.trim() ||
+    order?.customer?.name?.trim() ||
+    snapshot?.customerName?.trim() ||
+    '';
+  const billCustomerPhone =
+    order?.customerPhone?.trim() ||
+    order?.customer?.phone?.trim() ||
+    snapshot?.customerPhone?.trim() ||
+    '';
   const widthClass =
     format === '58mm' ? 'max-w-[240px]' : format === '80mm' ? 'max-w-[330px]' : 'max-w-xl';
 
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-2xl bg-[#FFF4E4]">
+      <DialogContent className="print-receipt-dialog max-w-2xl bg-[#FFF4E4]">
         <DialogHeader className="no-print">
           <DialogTitle>La Vida Casa Receipt & Invoice</DialogTitle>
           <div className="flex flex-wrap items-center gap-2 pt-2">
@@ -95,7 +110,7 @@ export function ReceiptModal({
           </div>
         ) : (
           <div
-            className={`mx-auto w-full rounded-2xl border border-[#DFC9B4] bg-white p-5 text-[#2B1B16] shadow-sm ${widthClass}`}
+            className={`print-receipt-root mx-auto w-full rounded-2xl border border-[#DFC9B4] bg-white p-5 text-[#2B1B16] shadow-sm ${widthClass}`}
           >
             <div className="flex flex-col items-center text-center">
               <BrandLogo size={format === 'a4' ? 76 : 56} />
@@ -105,11 +120,11 @@ export function ReceiptModal({
               <p className="text-[10px] font-semibold tracking-[0.2em] text-[#603C2D]">
                 {settings?.tagline || 'ESTD. 2026'}
               </p>
-              {settings?.address && (
-                <p className="mt-1 text-[11px] text-[#603C2D]/85">{settings.address}</p>
-              )}
+              <p className="mt-1 text-[11px] font-semibold leading-snug text-[#2B1B16]">
+                {billAddress}
+              </p>
               {settings?.phone && (
-                <p className="text-[11px] text-[#603C2D]/85">
+                <p className="mt-0.5 text-[11px] text-[#603C2D]/85">
                   Tel: {settings.phone}
                   {settings.gstin ? ` | GSTIN: ${settings.gstin}` : ''}
                 </p>
@@ -144,12 +159,24 @@ export function ReceiptModal({
                   <span>{order.cashier.name}</span>
                 </div>
               )}
-              {order.customer?.name && (
-                <div className="flex justify-between">
-                  <span className="text-[#603C2D]">Customer:</span>
-                  <span>{order.customer.name}</span>
-                </div>
-              )}
+            </div>
+
+            <div className="my-2.5 rounded-xl border border-[#EAD7C3] bg-[#FFF4E4]/65 px-3 py-2 text-xs">
+              <p className="mb-1 text-[10px] font-bold uppercase tracking-wider text-[#8E1425]">
+                Customer Details
+              </p>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#603C2D]">Customer Name:</span>
+                <span className="text-right font-semibold text-[#2B1B16]">
+                  {billCustomerName || 'Walk-in Guest'}
+                </span>
+              </div>
+              <div className="mt-0.5 flex justify-between gap-2">
+                <span className="text-[#603C2D]">Mobile No:</span>
+                <span className="text-right font-semibold tabular-nums text-[#2B1B16]">
+                  {billCustomerPhone || '—'}
+                </span>
+              </div>
             </div>
 
             <div className="my-3 border-t border-dashed border-[#C79A8B]" />

@@ -114,6 +114,8 @@ class RecordPaymentsDto {
   payments!: PaymentEntryDto[];
 
   @IsOptional() @IsBoolean() completeImmediately?: boolean;
+  @IsOptional() @IsString() customerName?: string | null;
+  @IsOptional() @IsString() customerPhone?: string | null;
 }
 
 class UpdateStatusDto {
@@ -237,6 +239,10 @@ export class OrdersController {
       dto.payments,
       user.id,
       Boolean(dto.completeImmediately),
+      {
+        customerName: dto.customerName,
+        customerPhone: dto.customerPhone,
+      },
     );
   }
 

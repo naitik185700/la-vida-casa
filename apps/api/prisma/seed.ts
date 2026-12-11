@@ -310,27 +310,37 @@ async function main() {
   }
 
   // 3. Seed singleton BusinessSettings (GST inclusive by default)
-  await prisma.businessSettings.upsert({
-    where: { id: 'default' },
-    update: {},
-    create: {
-      id: 'default',
-      cafeName: 'LA VIDA CASA',
-      tagline: 'ESTD. 2026',
-      address: 'La Vida Casa Cafe, Cozy Corner Street, India',
-      phone: '+91 98765 43210',
-      email: 'hello@lavidacasa.in',
-      currencyCode: 'INR',
-      currencySymbol: '₹',
-      gstEnabled: true,
-      gstRate: '5.00',
-      taxMode: TaxMode.INCLUSIVE,
-      receiptFooter: 'Thank you for visiting La Vida Casa. Sip, relax & stay cozy!',
-      invoicePrefix: 'LVC',
-      nextInvoiceSeq: 1,
-      nextOrderSeq: 1,
-    },
-  });
+  const officialAddress = '167, Pocket C, Sector 14, Hisar 125001';
+  const existingSettings = await prisma.businessSettings.findUnique({ where: { id: 'default' } });
+  if (!existingSettings) {
+    await prisma.businessSettings.create({
+      data: {
+        id: 'default',
+        cafeName: 'LA VIDA CASA',
+        tagline: 'ESTD. 2026',
+        address: officialAddress,
+        phone: '+91 98765 43210',
+        email: 'hello@lavidacasa.in',
+        currencyCode: 'INR',
+        currencySymbol: '₹',
+        gstEnabled: true,
+        gstRate: '5.00',
+        taxMode: TaxMode.INCLUSIVE,
+        receiptFooter: 'Thank you for visiting La Vida Casa. Sip, relax & stay cozy!',
+        invoicePrefix: 'LVC',
+        nextInvoiceSeq: 1,
+        nextOrderSeq: 1,
+      },
+    });
+  } else if (
+    !existingSettings.address?.trim() ||
+    existingSettings.address === 'La Vida Casa Cafe, Cozy Corner Street, India'
+  ) {
+    await prisma.businessSettings.update({
+      where: { id: 'default' },
+      data: { address: officialAddress },
+    });
+  }
 
   // 4. Seed exact 12-category La Vida Casa menu idempotently without duplicating on re-run
   let totalProducts = 0;

@@ -66,6 +66,8 @@ export default function OrdersPage() {
   const [payOrder, setPayOrder] = useState<any>(null);
   const [payMethod, setPayMethod] = useState<'CASH' | 'UPI' | 'CARD' | 'ONLINE'>('UPI');
   const [payAmount, setPayAmount] = useState('');
+  const [payCustomerName, setPayCustomerName] = useState('');
+  const [payCustomerPhone, setPayCustomerPhone] = useState('');
   const [cancelTarget, setCancelTarget] = useState<any>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [refundTarget, setRefundTarget] = useState<any>(null);
@@ -149,10 +151,14 @@ export default function OrdersPage() {
             },
           ],
           completeImmediately: true,
+          customerName: payCustomerName.trim() || null,
+          customerPhone: payCustomerPhone.trim() || null,
         }),
       });
       toast.success('Payment recorded and invoice generated');
       setPayOrder(null);
+      setPayCustomerName('');
+      setPayCustomerPhone('');
       loadOrders();
       if (res.invoice?.id) setReceiptInvoiceId(res.invoice.id);
     } catch (err: any) {
@@ -344,6 +350,14 @@ export default function OrdersPage() {
                             ? ord.customerName || ord.customer?.name || 'Saved Draft'
                             : ord.invoice?.invoiceNumber || 'Pending Bill'}
                         </div>
+                        {(ord.customerName || ord.customer?.name || ord.customerPhone || ord.customer?.phone) && (
+                          <div className="text-[11px] text-[#603C2D]/80">
+                            {ord.customerName || ord.customer?.name || 'Guest'}
+                            {(ord.customerPhone || ord.customer?.phone)
+                              ? ` • ${ord.customerPhone || ord.customer?.phone}`
+                              : ''}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3 text-xs text-[#603C2D]">
                         {formatISTDateTime(ord.createdAt)}
@@ -423,6 +437,8 @@ export default function OrdersPage() {
                                 onClick={() => {
                                   setPayOrder(ord);
                                   setPayAmount(String(Number(ord.totalAmount) - Number(ord.paidAmount)));
+                                  setPayCustomerName(ord.customerName || ord.customer?.name || '');
+                                  setPayCustomerPhone(ord.customerPhone || ord.customer?.phone || '');
                                 }}
                                 title="Collect Payment"
                               >
@@ -612,6 +628,26 @@ export default function OrdersPage() {
                 type="number"
                 value={payAmount}
                 onChange={(e) => setPayAmount(e.target.value)}
+                className="mt-1"
+              />
+            </div>
+            <div>
+              <Label>Customer Name (Optional)</Label>
+              <Input
+                value={payCustomerName}
+                onChange={(e) => setPayCustomerName(e.target.value)}
+                placeholder="Customer name on bill"
+                className="mt-1"
+              />
+            </div>
+            <div>
+              <Label>Mobile Number (Optional)</Label>
+              <Input
+                type="tel"
+                inputMode="tel"
+                value={payCustomerPhone}
+                onChange={(e) => setPayCustomerPhone(e.target.value)}
+                placeholder="Customer mobile number"
                 className="mt-1"
               />
             </div>

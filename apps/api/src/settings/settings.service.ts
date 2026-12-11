@@ -32,7 +32,7 @@ export class SettingsService {
         id: 'default',
         cafeName: 'LA VIDA CASA',
         tagline: 'ESTD. 2026',
-        address: 'La Vida Casa Cafe, Cozy Corner Street, India',
+        address: '167, Pocket C, Sector 14, Hisar 125001',
         phone: '+91 98765 43210',
         email: 'hello@lavidacasa.in',
         currencyCode: 'INR',

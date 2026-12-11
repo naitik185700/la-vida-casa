@@ -798,27 +798,38 @@ export default function PosPage() {
                 ))}
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 {orderType === 'DINE_IN' && (
-                  <Input
-                    value={tableNumber}
-                    onChange={(e) => setTableNumber(e.target.value)}
-                    placeholder="Table #"
-                    className="h-9 text-xs"
-                  />
+                  <div>
+                    <Label className="text-[10px]">Table #</Label>
+                    <Input
+                      value={tableNumber}
+                      onChange={(e) => setTableNumber(e.target.value)}
+                      placeholder="Table #"
+                      className="mt-0.5 h-9 text-xs"
+                    />
+                  </div>
                 )}
-                <Input
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  placeholder="Guest name (opt)"
-                  className={cn('h-9 text-xs', orderType !== 'DINE_IN' ? 'col-span-2' : '')}
-                />
-                <Input
-                  value={customerPhone}
-                  onChange={(e) => setCustomerPhone(e.target.value)}
-                  placeholder="Phone (opt)"
-                  className="h-9 text-xs"
-                />
+                <div className={orderType !== 'DINE_IN' ? 'sm:col-span-2' : ''}>
+                  <Label className="text-[10px]">Customer Name</Label>
+                  <Input
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="Customer name"
+                    className="mt-0.5 h-9 text-xs"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[10px]">Mobile No</Label>
+                  <Input
+                    type="tel"
+                    inputMode="tel"
+                    value={customerPhone}
+                    onChange={(e) => setCustomerPhone(e.target.value)}
+                    placeholder="Mobile number"
+                    className="mt-0.5 h-9 text-xs"
+                  />
+                </div>
               </div>
 
               <Input
@@ -1053,6 +1064,34 @@ export default function PosPage() {
           </DialogHeader>
 
           <div className="space-y-4">
+            <div className="rounded-2xl border border-[#EAD7C3] bg-white p-3 space-y-2">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#8E1425]">
+                Customer Details on Bill (Optional)
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <Label className="text-[11px]">Customer Name</Label>
+                  <Input
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="Customer name"
+                    className="mt-1 h-9 text-xs"
+                  />
+                </div>
+                <div>
+                  <Label className="text-[11px]">Mobile Number</Label>
+                  <Input
+                    type="tel"
+                    inputMode="tel"
+                    value={customerPhone}
+                    onChange={(e) => setCustomerPhone(e.target.value)}
+                    placeholder="Mobile number"
+                    className="mt-1 h-9 text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"

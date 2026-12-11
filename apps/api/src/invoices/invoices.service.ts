@@ -49,6 +49,8 @@ export class InvoicesService {
       where.OR = [
         { invoiceNumber: { contains: q, mode: 'insensitive' } },
         { order: { orderNumber: { contains: q, mode: 'insensitive' } } },
+        { order: { customerName: { contains: q, mode: 'insensitive' } } },
+        { order: { customerPhone: { contains: q, mode: 'insensitive' } } },
         { order: { customer: { name: { contains: q, mode: 'insensitive' } } } },
         { order: { customer: { phone: { contains: q, mode: 'insensitive' } } } },
       ];
@@ -215,34 +217,70 @@ export class InvoicesService {
     const pageWidth =
       typeof pageSize === 'string' ? 595.28 : pageSize[0];
     const contentWidth = pageWidth - margin * 2;
+    const snapshot = (data.snapshotJson as Record<string, any> | null) || null;
+    const billAddress =
+      settings?.address?.trim() ||
+      snapshot?.address?.trim() ||
+      '167, Pocket C, Sector 14, Hisar 125001';
+    const customerName =
+      order.customerName?.trim() ||
+      order.customer?.name?.trim() ||
+      snapshot?.customerName?.trim() ||
+      '';
+    const customerPhone =
+      order.customerPhone?.trim() ||
+      order.customer?.phone?.trim() ||
+      snapshot?.customerPhone?.trim() ||
+      '';
 
     // Header Logo
     if (logoPath) {
       const logoSize = format === 'a4' ? 76 : 48;
       const x = (pageWidth - logoSize) / 2;
-      doc.image(logoPath, x, doc.y, { width: logoSize, height: logoSize });
-      doc.moveDown(format === 'a4' ? 4.5 : 3.2);
+      const logoTop = doc.y;
+      doc.image(logoPath, x, logoTop, { width: logoSize, height: logoSize });
+      doc.y = logoTop + logoSize + 6;
+      doc.x = margin;
     }
 
     doc
       .fillColor('#8E1425')
       .font('Helvetica-Bold')
       .fontSize(format === 'a4' ? 18 : 11)
-      .text(settings?.cafeName || 'LA VIDA CASA', { align: 'center' });
+      .text(settings?.cafeName || 'LA VIDA CASA', margin, doc.y, {
+        width: contentWidth,
+        align: 'center',
+      });
 
     doc
       .fillColor('#603C2D')
       .font('Helvetica')
       .fontSize(format === 'a4' ? 9 : 7)
-      .text(settings?.tagline || 'ESTD. 2026', { align: 'center' });
-
-    if (settings?.address) {
-      doc.text(settings.address, { align: 'center' });
-    }
-    if (settings?.phone) {
-      doc.text(`Tel: ${settings.phone}${settings.gstin ? `  |  GSTIN: ${settings.gstin}` : ''}`, {
+      .text(settings?.tagline || 'ESTD. 2026', margin, doc.y, {
+        width: contentWidth,
         align: 'center',
       });
+
+    doc
+      .fillColor('#2B1B16')
+      .font('Helvetica-Bold')
+      .fontSize(format === 'a4' ? 9.5 : 7)
+      .text(billAddress, margin, doc.y + 2, {
+        width: contentWidth,
+        align: 'center',
+      });
+
+    doc.font('Helvetica').fillColor('#603C2D').fontSize(format === 'a4' ? 9 : 6.8);
+    if (settings?.phone) {
+      doc.text(
+        `Tel: ${settings.phone}${settings.gstin ? `  |  GSTIN: ${settings.gstin}` : ''}`,
+        margin,
+        doc.y + 1,
+        {
+          width: contentWidth,
+          align: 'center',
+        },
+      );
     }
 
     doc.moveDown(0.5);
@@ -255,19 +293,66 @@ export class InvoicesService {
     doc.moveDown(0.5);
 
     const fontSizeBody = format === 'a4' ? 10 : 7.5;
-    doc.fillColor('#2B1B16').fontSize(fontSizeBody);
-    doc.text(`Invoice No: ${data.invoiceNumber}`);
-    doc.text(`Order No: ${order.orderNumber}`);
+    doc.x = margin;
+    doc.font('Helvetica').fillColor('#2B1B16').fontSize(fontSizeBody);
+    doc.text(`Invoice No: ${data.invoiceNumber}`, margin, doc.y, { width: contentWidth });
+    doc.text(`Order No: ${order.orderNumber}`, margin, doc.y, { width: contentWidth });
     doc.text(
       `Date: ${formatIstDate(new Date(data.issuedAt))}   Time: ${formatIstTime(new Date(data.issuedAt))}`,
+      margin,
+      doc.y,
+      { width: contentWidth },
     );
-    doc.text(`Order Type: ${order.orderType.replace('_', ' ')}${order.tableNumber ? ` (Table ${order.tableNumber})` : ''}`);
+    doc.text(
+      `Order Type: ${order.orderType.replace('_', ' ')}${order.tableNumber ? ` (Table ${order.tableNumber})` : ''}`,
+      margin,
+      doc.y,
+      { width: contentWidth },
+    );
     if (order.cashier?.name) {
-      doc.text(`Cashier: ${order.cashier.name}`);
+      doc.text(`Cashier: ${order.cashier.name}`, margin, doc.y, { width: contentWidth });
     }
-    if (order.customer?.name) {
-      doc.text(`Customer: ${order.customer.name}${order.customer.phone ? ` (${order.customer.phone})` : ''}`);
-    }
+
+    doc.moveDown(0.35);
+    const custBoxTop = doc.y;
+    const custPad = format === 'a4' ? 8 : 5;
+    const innerCustWidth = contentWidth - custPad * 2;
+    const custLabelText = 'CUSTOMER DETAILS';
+    const custNameText = `Customer Name: ${customerName || 'Walk-in Guest'}`;
+    const custPhoneText = `Mobile No: ${customerPhone || 'N/A'}`;
+
+    const labelFontSize = format === 'a4' ? 8.5 : 6.5;
+    doc.font('Helvetica-Bold').fontSize(labelFontSize);
+    const hLabel = doc.heightOfString(custLabelText, { width: innerCustWidth });
+    doc.font('Helvetica-Bold').fontSize(fontSizeBody);
+    const hName = doc.heightOfString(custNameText, { width: innerCustWidth });
+    doc.font('Helvetica').fontSize(fontSizeBody);
+    const hPhone = doc.heightOfString(custPhoneText, { width: innerCustWidth });
+    const custBoxHeight = custPad * 2 + hLabel + hName + hPhone + 6;
+
+    doc
+      .roundedRect(margin, custBoxTop, contentWidth, custBoxHeight, 4)
+      .fillAndStroke('#FFF4E4', '#D9C3B0');
+
+    let curCustY = custBoxTop + custPad;
+    doc
+      .fillColor('#8E1425')
+      .font('Helvetica-Bold')
+      .fontSize(labelFontSize)
+      .text(custLabelText, margin + custPad, curCustY, { width: innerCustWidth });
+    curCustY += hLabel + 3;
+    doc
+      .fillColor('#2B1B16')
+      .font('Helvetica-Bold')
+      .fontSize(fontSizeBody)
+      .text(custNameText, margin + custPad, curCustY, { width: innerCustWidth });
+    curCustY += hName + 3;
+    doc
+      .font('Helvetica')
+      .fontSize(fontSizeBody)
+      .text(custPhoneText, margin + custPad, curCustY, { width: innerCustWidth });
+    doc.y = custBoxTop + custBoxHeight + 6;
+    doc.x = margin;
 
     doc.moveDown(0.5);
     doc
@@ -332,10 +417,13 @@ export class InvoicesService {
       const y = doc.y;
       doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(bold ? fontSizeBody + 1 : fontSizeBody);
       doc.text(label, margin, y, { width: contentWidth * 0.6 });
+      const labelBottom = doc.y;
       doc.text(val, margin + contentWidth * 0.6, y, {
         width: contentWidth * 0.4,
         align: 'right',
       });
+      doc.y = Math.max(labelBottom, doc.y);
+      doc.x = margin;
       doc.moveDown(0.25);
     };
 
@@ -361,7 +449,11 @@ export class InvoicesService {
 
     if (order.payments && order.payments.length > 0) {
       doc.moveDown(0.3);
-      doc.font('Helvetica-Bold').fontSize(fontSizeBody).fillColor('#603C2D').text('Payments:');
+      doc
+        .font('Helvetica-Bold')
+        .fontSize(fontSizeBody)
+        .fillColor('#603C2D')
+        .text('Payments:', margin, doc.y, { width: contentWidth });
       doc.font('Helvetica').fillColor('#2B1B16');
       for (const p of order.payments) {
         drawSummaryRow(
@@ -379,7 +471,9 @@ export class InvoicesService {
       .text(
         settings?.receiptFooter ||
           'Thank you for visiting La Vida Casa. Sip, relax & stay cozy!',
-        { align: 'center' },
+        margin,
+        doc.y,
+        { width: contentWidth, align: 'center' },
       );
 
     if (data.reprintCount > 0) {
@@ -388,7 +482,10 @@ export class InvoicesService {
         .fillColor('#603C2D')
         .font('Helvetica')
         .fontSize(7)
-        .text(`Reprint #${data.reprintCount}`, { align: 'center' });
+        .text(`Reprint #${data.reprintCount}`, margin, doc.y, {
+          width: contentWidth,
+          align: 'center',
+        });
     }
 
     doc.end();

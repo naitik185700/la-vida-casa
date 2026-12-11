@@ -60,6 +60,7 @@ export default function InvoicesPage() {
               <tr>
                 <th className="px-4 py-3">Invoice No</th>
                 <th className="px-4 py-3">Order No</th>
+                <th className="px-4 py-3">Customer</th>
                 <th className="px-4 py-3">Issued At</th>
                 <th className="px-4 py-3">Payment</th>
                 <th className="px-4 py-3 text-right">Amount</th>
@@ -70,23 +71,36 @@ export default function InvoicesPage() {
             <tbody className="divide-y divide-[#F5E7D4]">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-[#603C2D]">
+                  <td colSpan={8} className="px-4 py-10 text-center text-[#603C2D]">
                     Loading invoices...
                   </td>
                 </tr>
               ) : invoices.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="px-4 py-10 text-center text-[#603C2D]">
+                  <td colSpan={8} className="px-4 py-10 text-center text-[#603C2D]">
                     <Receipt className="mx-auto mb-2 h-8 w-8 text-[#8E1425]/40" />
                     No invoices issued yet.
                   </td>
                 </tr>
               ) : (
-                invoices.map((inv) => (
+                invoices.map((inv) => {
+                  const custName = inv.order?.customerName || inv.order?.customer?.name;
+                  const custPhone = inv.order?.customerPhone || inv.order?.customer?.phone;
+                  return (
                   <tr key={inv.id} className="hover:bg-[#FFF4E4]/60">
                     <td className="px-4 py-3 font-bold text-[#8E1425]">{inv.invoiceNumber}</td>
                     <td className="px-4 py-3 text-xs font-semibold text-[#603C2D]">
                       {inv.order.orderNumber}
+                    </td>
+                    <td className="px-4 py-3 text-xs">
+                      <div className="font-semibold text-[#2B1B16]">
+                        {custName || 'Walk-in Guest'}
+                      </div>
+                      {custPhone && (
+                        <div className="text-[11px] text-[#603C2D]/75 tabular-nums">
+                          {custPhone}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-xs">{formatISTDateTime(inv.issuedAt)}</td>
                     <td className="px-4 py-3 text-xs">
@@ -124,7 +138,8 @@ export default function InvoicesPage() {
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>

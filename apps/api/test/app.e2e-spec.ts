@@ -2,6 +2,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as dotenv from 'dotenv';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import ExcelJS from 'exceljs';
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
@@ -111,7 +112,9 @@ describe('La Vida Casa POS - End-to-End & Mandatory Acceptance Suite', () => {
       where: { id: cappuccinoProductId },
       data: { basePrice: '109.00', costPrice: null },
     });
-    await prisma.customer.deleteMany({ where: { phone: '9876500001' } });
+    await prisma.customer.deleteMany({
+      where: { phone: { in: ['9876500001', '9812300002', '9812300003'] } },
+    });
     await prisma.businessSettings.update({
       where: { id: 'default' },
       data: { gstEnabled: true, gstRate: '5.00', taxMode: 'INCLUSIVE', nextInvoiceSeq: 1, nextOrderSeq: 1 },
@@ -590,5 +593,115 @@ describe('La Vida Casa POS - End-to-End & Mandatory Acceptance Suite', () => {
       .delete(`/api/v1/orders/${tempDraft.body.id}/draft`)
       .set('Authorization', `Bearer ${cashierToken}`)
       .expect(200);
+  });
+
+  it('includes Customer Name, Mobile No, and official address (167, Pocket C, Sector 14, Hisar 125001) on bills and PDFs', async () => {
+    const pubSettings = await request(app.getHttpServer())
+      .get('/api/v1/settings/public')
+      .expect(200);
+    expect(pubSettings.body.address).toBe('167, Pocket C, Sector 14, Hisar 125001');
+
+    // 1. Order billed immediately with customer name & mobile number
+    const ordRes = await request(app.getHttpServer())
+      .post('/api/v1/orders')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        orderType: 'TAKEAWAY',
+        customerName: 'Riya Verma',
+        customerPhone: '9812300002',
+        completeImmediately: true,
+        items: [{ productId: cappuccinoProductId, quantity: 1 }],
+        payments: [{ method: 'CASH', amount: 109, idempotencyKey: 'bill-cust-1' }],
+      })
+      .expect(201);
+
+    createdOrderIds.push(ordRes.body.id);
+    const invId = ordRes.body.invoice.id;
+
+    const invRes = await request(app.getHttpServer())
+      .get(`/api/v1/invoices/${invId}`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(200);
+
+    expect(invRes.body.settings.address).toBe('167, Pocket C, Sector 14, Hisar 125001');
+    expect(invRes.body.order.customerName).toBe('Riya Verma');
+    expect(invRes.body.order.customerPhone).toBe('9812300002');
+    expect(invRes.body.snapshotJson.address).toBe('167, Pocket C, Sector 14, Hisar 125001');
+    expect(invRes.body.snapshotJson.customerName).toBe('Riya Verma');
+    expect(invRes.body.snapshotJson.customerPhone).toBe('9812300002');
+
+    // Search invoices by mobile number
+    const searchInv = await request(app.getHttpServer())
+      .get('/api/v1/invoices?search=9812300002')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .expect(200);
+    expect(searchInv.body.items.some((i: any) => i.id === invId)).toBe(true);
+
+    // Download A4 and 80mm PDFs and verify rendered content streams include address + customer details
+    const extractPdfText = (buf: Buffer): string => {
+      const raw = buf.toString('latin1');
+      let combined = raw;
+      const regex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+      let match: RegExpExecArray | null;
+      while ((match = regex.exec(raw)) !== null) {
+        try {
+          const inflated = zlib.inflateSync(Buffer.from(match[1], 'latin1')).toString('latin1');
+          combined += '\n' + inflated;
+          const decodedHex = Array.from(inflated.matchAll(/<([0-9A-Fa-f]+)>/g))
+            .map((m) => Buffer.from(m[1], 'hex').toString('latin1'))
+            .join('');
+          combined += '\n' + decodedHex;
+        } catch {
+          // ignore non-deflate streams
+        }
+      }
+      return combined;
+    };
+
+    for (const fmt of ['a4', '80mm'] as const) {
+      const pdfRes = await request(app.getHttpServer())
+        .get(`/api/v1/invoices/${invId}/pdf?format=${fmt}`)
+        .set('Authorization', `Bearer ${cashierToken}`)
+        .buffer(true)
+        .parse((res, cb) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => cb(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+
+      const pdfText = extractPdfText(pdfRes.body as Buffer);
+      expect(pdfText).toContain('167, Pocket C, Sector 14, Hisar 125001');
+      expect(pdfText).toContain('Customer Name: Riya Verma');
+      expect(pdfText).toContain('Mobile No: 9812300002');
+    }
+
+    // 2. Unpaid kitchen order attaches customer name & mobile when collecting payment
+    const kitchenOrd = await request(app.getHttpServer())
+      .post('/api/v1/orders')
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        orderType: 'DINE_IN',
+        tableNumber: 'T4',
+        items: [{ productId: classicAlooProductId, quantity: 1 }],
+      })
+      .expect(201);
+    createdOrderIds.push(kitchenOrd.body.id);
+
+    const collected = await request(app.getHttpServer())
+      .post(`/api/v1/orders/${kitchenOrd.body.id}/payments`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({
+        payments: [{ method: 'UPI', amount: 89, idempotencyKey: 'bill-cust-collect-1' }],
+        completeImmediately: true,
+        customerName: 'Kabir Mehta',
+        customerPhone: '9812300003',
+      })
+      .expect(201);
+
+    expect(collected.body.customerName).toBe('Kabir Mehta');
+    expect(collected.body.customerPhone).toBe('9812300003');
+    expect(collected.body.invoice.snapshotJson.customerName).toBe('Kabir Mehta');
+    expect(collected.body.invoice.snapshotJson.customerPhone).toBe('9812300003');
   });
 });

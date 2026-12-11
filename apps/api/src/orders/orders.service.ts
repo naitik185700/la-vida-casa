@@ -250,7 +250,7 @@ export class OrdersService {
 
     const fullOrder = await tx.order.findUnique({
       where: { id: orderId },
-      include: { items: true, payments: true },
+      include: { items: true, payments: true, customer: true },
     });
 
     return tx.invoice.create({
@@ -267,6 +267,8 @@ export class OrdersService {
           gstin: settings.gstin,
           receiptFooter: settings.receiptFooter,
           orderNumber: fullOrder?.orderNumber,
+          customerName: fullOrder?.customerName || fullOrder?.customer?.name || null,
+          customerPhone: fullOrder?.customerPhone || fullOrder?.customer?.phone || null,
           totalAmount: fullOrder ? Number(fullOrder.totalAmount) : 0,
         },
       },
@@ -375,6 +377,37 @@ export class OrdersService {
     }
   }
 
+  private async resolveCustomerSnapshot(
+    tx: Prisma.TransactionClient,
+    params: {
+      customerId?: string | null;
+      customerName?: string | null;
+      customerPhone?: string | null;
+    },
+    isDraft: boolean,
+  ) {
+    let customerName = params.customerName?.trim() || null;
+    const customerPhone = params.customerPhone?.trim() || null;
+    let resolvedCustomerId = params.customerId ?? null;
+
+    if (!resolvedCustomerId && customerPhone) {
+      const existingCust = await tx.customer.findUnique({ where: { phone: customerPhone } });
+      if (existingCust) {
+        resolvedCustomerId = existingCust.id;
+        if (!customerName) {
+          customerName = existingCust.name;
+        }
+      } else if (!isDraft && customerName) {
+        const createdCust = await tx.customer.create({
+          data: { name: customerName, phone: customerPhone },
+        });
+        resolvedCustomerId = createdCust.id;
+      }
+    }
+
+    return { resolvedCustomerId, customerName, customerPhone };
+  }
+
   private async prepareOrderComputation(
     tx: Prisma.TransactionClient,
     params: {
@@ -391,21 +424,16 @@ export class OrdersService {
     },
     settings: BusinessSettings,
   ) {
-    const customerName = params.customerName?.trim() || null;
-    const customerPhone = params.customerPhone?.trim() || null;
-
-    let resolvedCustomerId = params.customerId ?? null;
-    if (!resolvedCustomerId && customerPhone) {
-      const existingCust = await tx.customer.findUnique({ where: { phone: customerPhone } });
-      if (existingCust) {
-        resolvedCustomerId = existingCust.id;
-      } else if (!params.isDraft && customerName) {
-        const createdCust = await tx.customer.create({
-          data: { name: customerName, phone: customerPhone },
-        });
-        resolvedCustomerId = createdCust.id;
-      }
-    }
+    const { resolvedCustomerId, customerName, customerPhone } =
+      await this.resolveCustomerSnapshot(
+        tx,
+        {
+          customerId: params.customerId,
+          customerName: params.customerName,
+          customerPhone: params.customerPhone,
+        },
+        params.isDraft,
+      );
 
     if (params.items.length === 0) {
       if (!params.isDraft) {
@@ -1018,12 +1046,50 @@ export class OrdersService {
     payments: PaymentEntryInput[],
     actorId: string,
     completeImmediately = false,
+    customerDetails?: {
+      customerName?: string | null;
+      customerPhone?: string | null;
+    },
   ) {
     if (!payments || payments.length === 0) {
       throw new BadRequestException('At least one payment entry is required');
     }
 
     await this.prisma.$transaction(async (tx) => {
+      if (
+        customerDetails &&
+        (customerDetails.customerName !== undefined || customerDetails.customerPhone !== undefined)
+      ) {
+        const currentOrder = await tx.order.findUnique({ where: { id: orderId } });
+        if (currentOrder && currentOrder.status !== OrderStatus.DRAFT) {
+          const nextName =
+            customerDetails.customerName !== undefined
+              ? customerDetails.customerName
+              : currentOrder.customerName;
+          const nextPhone =
+            customerDetails.customerPhone !== undefined
+              ? customerDetails.customerPhone
+              : currentOrder.customerPhone;
+          const resolved = await this.resolveCustomerSnapshot(
+            tx,
+            {
+              customerId: currentOrder.customerId,
+              customerName: nextName,
+              customerPhone: nextPhone,
+            },
+            false,
+          );
+          await tx.order.update({
+            where: { id: orderId },
+            data: {
+              customerId: resolved.resolvedCustomerId,
+              customerName: resolved.customerName,
+              customerPhone: resolved.customerPhone,
+            },
+          });
+        }
+      }
+
       const activeShift = await tx.shift.findFirst({
         where: { userId: actorId, status: 'OPEN' },
         orderBy: { openedAt: 'desc' },
